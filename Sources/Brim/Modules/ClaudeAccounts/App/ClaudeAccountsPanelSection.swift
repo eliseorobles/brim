@@ -5,7 +5,8 @@ import SwiftUI
 
 /// The menu panel's Claude section: every signed-in account in ranking order
 /// with its limits, then the accounts waiting for their sign-in, which
-/// account new sessions use, and the ways to act on them. It
+/// account new sessions use, the ways to act on them and, with the
+/// glance-review skill on this Mac, its code reviewers' switches. It
 /// belongs to the AI agents feature and needs no Dynamic Island.
 struct ClaudeAccountsPanelSection: View {
     var collapsible = true
@@ -68,6 +69,8 @@ struct ClaudeAccountsPanelSection: View {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
+                ClaudeReviewersCard(text: text)
+                    .padding(.top, 4)
             }
         }
         // Opening the panel is one of the events that check stale accounts.

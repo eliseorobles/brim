@@ -221,6 +221,7 @@ final class ClaudeAccountsService: ObservableObject {
         }
         // Requests left while Brim was not running.
         for id in ClaudeRefreshRequests.consume(paths) { queueCheck(id, force: false) }
+        ClaudeReviewersModel.shared.start()
         update()
         primed = true
         if accounts.count > 1 { Notifier.requestPermission() }
@@ -238,6 +239,7 @@ final class ClaudeAccountsService: ObservableObject {
         watcher = nil
         syncWatcher?.stop()
         syncWatcher = nil
+        ClaudeReviewersModel.shared.stop()
         heldOpen = [:]
         held = []
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }

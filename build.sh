@@ -445,6 +445,7 @@ if (( TEST )); then
         Sources/Brim/Modules/ClaudeAccounts/App/ClaudeSignInRun.swift
         Sources/Brim/Modules/ClaudeAccounts/App/ClaudeMCPGit.swift
         Sources/Brim/Modules/ClaudeAccounts/App/ClaudeMCPRun.swift
+        Sources/Brim/Modules/ClaudeAccounts/App/ClaudeReviewers.swift
         Sources/Brim/Modules/Memory/ProcessTable.swift
         Sources/Brim/Modules/Memory/MemoryRules.swift
         Sources/Brim/Modules/Memory/MemoryClassifier.swift

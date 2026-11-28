@@ -211,6 +211,16 @@ struct ClaudeAccountsStrings {
     let refusedLink: String
     let helperMissing: String
 
+    // The ✨ tab's code reviewers card (ClaudeReviewersCard).
+    let reviewersTitle: String
+    let reviewersHelp: String
+    let reviewersAllOff: String
+    let reviewerSwitchOffHelp: String
+    let reviewerSwitchOnHelp: String
+    let reviewerOff: String
+    let reviewerOffSinceFormat: String
+    let reviewerOffSinceNoteFormat: String
+
     /// "2 open here keep their current servers until restarted."
     func mcpOpenHere(_ count: Int) -> String { count == 1 ? mcpOpenHereOne : String(format: mcpOpenHereFormat, count) }
     /// nil labels: every account.
@@ -285,6 +295,12 @@ struct ClaudeAccountsStrings {
     /// "After /exit, continues your last conversation on sparkfx.ai."
     func commandMove(_ label: String) -> String { String(format: commandMoveFormat, label) }
     /// "5h at 92%. Best next: rhodesconsulting. After /exit, run cx --to rhodesconsulting."
+    /// "Off since Nov 28, 10:42: out of credits", "Off since Nov 28, 10:42" or "Off".
+    func reviewerOff(since: String?, note: String?) -> String {
+        guard let since else { return reviewerOff }
+        guard let note, !note.isEmpty else { return String(format: reviewerOffSinceFormat, since) }
+        return String(format: reviewerOffSinceNoteFormat, since, note)
+    }
     func notifyBody(window: String, percent: String, target: String?) -> String {
         guard let target else { return String(format: notifyNoTarget, window, percent) }
         return String(format: notifyBodyFormat, window, percent, target, target)
@@ -485,7 +501,15 @@ extension ClaudeAccountsStrings {
         signInTimedOut: "The sign-in stopped after 15 minutes without finishing.",
         signInStoppedFormat: "Claude Code stopped before the sign-in finished (exit %d).",
         refusedLink: "Claude Code gave a sign-in link Brim does not open, so nothing was opened.",
-        helperMissing: "Brim's helper is missing from the app; reinstall Brim.")
+        helperMissing: "Brim's helper is missing from the app; reinstall Brim.",
+        reviewersTitle: "Code reviewers",
+        reviewersHelp: "Glance reviews take turns between the reviewers that are on. Switch one off when its credits run out, and the others take every change.",
+        reviewersAllOff: "Every reviewer is off, so glance reviews go to a Claude agent.",
+        reviewerSwitchOffHelp: "Switch off: glance reviews skip it until you switch it back on.",
+        reviewerSwitchOnHelp: "Switch on: it takes turns again.",
+        reviewerOff: "Off",
+        reviewerOffSinceFormat: "Off since %@",
+        reviewerOffSinceNoteFormat: "Off since %@: %@")
 }
 
 extension FeatureStrings {

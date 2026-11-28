@@ -22,6 +22,7 @@ struct MetricsTests {
                 BrimClaudeAccountsAppTests.run(suite)
                 BrimClaudeSignInTests.run(suite)
                 BrimClaudeMCPTests.run(suite)
+                BrimClaudeReviewersTests.run(suite)
             }),
             ("claude-own-folders", { BrimClaudeAccountsTests.ownFolderChecks(suite) }),
             ("file-events", {
