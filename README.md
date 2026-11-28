@@ -254,3 +254,7 @@ Brim's changes began on 2026-11-12 and are © 2026 Robles Consulting LLC. Brim
 is distributed under the same license, GPL-3.0-or-later: see
 [LICENSE](LICENSE). The Vorssaint name and branding belong to its maintainer
 ([TRADEMARKS.md](TRADEMARKS.md)).
+
+---
+
+Built by [Eliseo Robles](https://eliseorobles.com), CTO of [NurivaTech](https://nurivatech.ai). More open-source projects at [eliseorobles.github.io](https://eliseorobles.github.io).
