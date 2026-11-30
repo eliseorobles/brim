@@ -126,6 +126,7 @@ private extension PanelSectionID {
         case .fanControl: return text.sectionFanControl
         case .utilities: return text.sectionUtilities
         case .controls: return text.sectionControls
+        case .sound: return FeatureStrings.sound(L10n.shared.language).panelDescription
         case .memory: return FeatureStrings.memory(L10n.shared.language).panelDescription
         case .claude: return FeatureStrings.claudeAccounts(L10n.shared.language).panelDescription
         }

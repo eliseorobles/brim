@@ -10,7 +10,9 @@ struct VMStatisticsSnapshot: Equatable {
     let compressorPages: UInt64
     let externalPages: UInt64
     let internalPages: UInt64
-    let tagStoragePages: UInt64
+    /// Tag-storage pages that hold memory tags (not the whole region:
+    /// its other pages are free or already hold regular memory). 0 before rev3.
+    let tagHoldingPages: UInt64
     /// Cumulative pages swapped in and out since boot (the Memory module's
     /// live swap-out signal), and the pages the compressor holds before
     /// compression. Defaults keep the memberwise init short for fixtures.
@@ -41,7 +43,7 @@ enum VMStatisticsDecoder {
             compressorPages: UInt64(raw.compressor_page_count),
             externalPages: UInt64(raw.external_page_count),
             internalPages: UInt64(raw.internal_page_count),
-            tagStoragePages: returnedTaggedStorageFields ? raw.total_tag_storage_pages : 0,
+            tagHoldingPages: returnedTaggedStorageFields ? raw.tag_storing_tag_storage_pages : 0,
             swapIns: raw.swapins,
             swapOuts: raw.swapouts,
             uncompressedPagesInCompressor: raw.total_uncompressed_pages_in_compressor)

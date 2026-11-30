@@ -1,6 +1,6 @@
 # Brim
 
-> Brim is a free, open-source macOS menu bar app for Apple Silicon Macs (macOS 14 or newer). It lets one person run several Claude Code accounts on the same Mac (per-account usage, automatic account picking, moving a conversation to another account when one hits its usage limit), ends leftover development processes when memory is tight, and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, keep awake and a Dynamic Island. Written in Swift, licensed GPL-3.0-or-later, built by Eliseo Robles (Robles Consulting LLC), and based on Vorssaint.
+> Brim is a free, open-source macOS menu bar app for Apple Silicon Macs (macOS 14 or newer). It lets one person run several Claude Code accounts on the same Mac (per-account usage, automatic account picking, moving a conversation to another account when one hits its usage limit), ends leftover development processes when memory is tight, and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, sound controls, keep awake and a Dynamic Island. Written in Swift, licensed GPL-3.0-or-later, built by Eliseo Robles (Robles Consulting LLC), and based on Vorssaint.
 
 Key facts:
 
@@ -10,8 +10,10 @@ Key facts:
 - Claude Code accounts: each account has its own Claude Code config folder (`CLAUDE_CONFIG_DIR`, for example `~/.claude-work`), signed in once by Claude Code itself through a private browser window. Brim never reads, copies or refreshes a Claude credential.
 - Shell commands: `claude` starts on the account whose weekly limit renews soonest; `cc <account>` starts on a named account; `cx` (after `/exit`) continues the latest conversation on another account, `cx --to <account>` on a named one. Every account folder holds a copy of every conversation, so `/resume` works on any account.
 - Usage: each account's weekly limit, model-specific limits and renewal times in the menu bar and a Claude Code status line.
-- MCP: every MCP server is on everywhere by default and can be switched off per repo; repo-only servers are supported.
+- MCP & code reviewers: every MCP server is on everywhere by default and can be switched off per repo; repo-only servers are supported; when a local `glance.mjs` Codex reviewer setup is installed, reviewer models can be switched on/off from the menu panel with renewal tracking.
+- Multi-provider allocator & GPU research guard: `brim-claude plan` computes live runway across Claude Code, Google Antigravity / Gemini (`agy-statusline`) and Codex reviewers (`models-off.json`) from local event files (`<5 ms`, no polling); `claude-pool` inspects cached model catalogs (`<orgUuid>-*-cc.json`) to separate uncapped Tier-1 models (without `refusal_fallback`) from non-Tier-1 Max/Team worker accounts drained in soonest-weekly-reset order with 5-hour rate-limit failover; `brim-5090` and `stage0_verify.py` manage isolated multi-account GPU workstation slots over SSH with 0-token Stage-0 SHA-256/git pin verification, stream model-ID locking, post-run Python AST & artifact-vs-prose checks, and mid-run quota auto-swap.
 - Memory module: lists leftover dev process groups (dev servers, test runners, watchers whose editor or terminal is gone) and apps unused for hours; levels Inform, Notify and Automatic (automatic only while memory is tight); a runaway brake for processes whose footprint explodes; detects the macOS fseventsd memory leak.
+- Sound: a menu panel section with the volume and mute of the output and input device in use and a list to switch either one; changes come from Core Audio notifications and it needs no microphone permission.
 - Not affiliated with Anthropic. Claude and Claude Code are trademarks of Anthropic.
 - Not related to brimdata's Brim network-analysis app (now called Zui) or to Brim Financial.
 

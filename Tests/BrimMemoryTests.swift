@@ -31,8 +31,103 @@ enum BrimMemoryTests {
         suite.run("memory: idle apps and clock") { idleApps(suite) }
         suite.run("memory: activity log and settings") { logAndSettings(suite) }
         suite.run("memory: strings and registration") { stringsAndRegistration(suite) }
+        suite.run("memory: what used is made of") { usedParts(suite) }
+        suite.run("memory: all memory") { allMemory(suite) }
         suite.run("memory: source contracts") { sourceContracts(suite) }
         runHolderGroups(suite)
+    }
+
+    /// T-57: the header's breakdown adds up to "used", and old saved
+    /// readings without it still load.
+    static func usedParts(_ suite: TestSuite) {
+        let gib: UInt64 = 1 << 30
+        let parts = MemoryUsedParts(app: 68 * gib, wired: 10 * gib, compressor: 3 * gib, tagStorage: gib / 2)
+        let line = MemoryStrings.enUS.usedParts(parts)
+        suite.expect(line.hasPrefix("Apps ") && line.contains(" · Kernel & GPU ") && line.contains(" · Compressed ")
+                        && line.contains(" · Memory tags "),
+                     "the breakdown names apps, kernel and GPU, compressed and memory tags")
+        let noTags = MemoryStrings.enUS.usedParts(MemoryUsedParts(app: gib, wired: gib, compressor: 0, tagStorage: 0))
+        suite.expect(!noTags.contains("Memory tags"), "a Mac without memory tags shows no tag part")
+
+        let snapshot = VMStatisticsSnapshot(wiredPages: 0, purgeablePages: 0, compressorPages: 0, externalPages: 0,
+                                            internalPages: 0, tagHoldingPages: 0)
+        let reading = MemoryMeasurement.reading(stats: snapshot, used: parts.used(total: 128 * gib), total: 128 * gib,
+                                                compressorRAM: parts.compressor, swap: (used: 0, total: 0),
+                                                page: 16_384, at: Date(timeIntervalSince1970: 0), awake: 0,
+                                                parts: parts)
+        suite.expect(reading?.parts == parts && reading?.used == 81 * gib + gib / 2,
+                     "a reading carries the parts that add up to its used")
+
+        let old = #"{"at":0,"awake":0,"used":1,"compressorRAM":0,"compressedLogical":0,"swapUsed":0,"swapTotal":0,"swapOuts":0,"swapIns":0}"#
+        let decoded = try? JSONDecoder().decode(MemoryMeasurement.self, from: Data(old.utf8))
+        suite.expect(decoded != nil && decoded?.parts == nil, "a reading saved before T-57 still loads")
+    }
+
+    /// T-58: "All memory" puts every byte of "used" in a row: an app with
+    /// what it is responsible for, agent sessions, other processes by name,
+    /// macOS's processes (a coalition total counted once), the kernel and
+    /// tags, and the rest as unattributed. Shaped on the 2026-11-17 reading
+    /// where the lists held 5.7 GB of 63.7 GB used.
+    static func allMemory(_ suite: TestSuite) {
+        let gib: UInt64 = 1 << 30
+        func process(_ pid: pid_t, _ ppid: pid_t, _ name: String, _ memory: ProcessMemory, uid: uid_t = 501,
+                     restricted: Bool = false, arguments: [String]? = nil) -> ProcessRecord {
+            ProcessRecord(pid: pid, ppid: ppid, pgid: pid, uid: uid, flags: 0, terminal: ProcessRecord.noTerminal,
+                          startedAt: 1, name: name, path: "/x/\(name)", memory: memory, cpuTime: 0,
+                          arguments: arguments ?? ["/x/\(name)"], restricted: restricted)
+        }
+        let records = [
+            process(100, 1, "Code", .footprint(1 * gib)),
+            process(101, 100, "Code Helper (Plugin)", .footprint(3 * gib)),
+            process(102, 100, "zsh", .footprint(gib / 64)),
+            process(103, 102, "claude", .footprint(gib / 4), arguments: ["claude"]),
+            process(104, 103, "node", .footprint(gib / 2), arguments: ["node", "/x/mcp-server.js"]),
+            process(200, 1, "node", .footprint(gib / 8)),
+            process(201, 1, "python3.11", .footprint(gib)),
+            process(300, 1, "WindowServer", .systemFootprint(2 * gib), uid: 88, restricted: true),
+            process(301, 1, "mds", .coalitionTotal(gib, members: 2), uid: 0, restricted: true),
+            process(302, 1, "mds_stores", .unknown, uid: 0, restricted: true),
+            process(400, 1, "other-user-tool", .footprint(5 * gib), uid: 502),
+        ]
+        let owners: [pid_t: pid_t] = [101: 100, 102: 100, 103: 100, 104: 100, 200: 200, 201: 201]
+        let parts = MemoryUsedParts(app: 20 * gib, wired: 9 * gib, compressor: 3 * gib, tagStorage: gib / 2)
+        let used = parts.used(total: 128 * gib)
+        let rows = MemoryBreakdown.rows(records: records, apps: [MemoryBreakdown.App(pid: 100, name: "Code")], uid: 501,
+                                        owner: { owners[$0] ?? $0 }, parts: parts, used: used)
+        func row(_ id: String) -> MemoryBreakdownRow? { rows.first { $0.id == id } }
+
+        suite.expect(row("app:100")?.bytes == 4 * gib + gib / 64 && row("app:100")?.processes == 3,
+                     "an app's row holds its helpers and the shell it opened")
+        suite.expect(row("agent:claude")?.bytes == gib / 4 + gib / 2 && row("agent:claude")?.processes == 2,
+                     "a Claude session and what it started get their own row, not the app's")
+        suite.expect(row("process:node") == nil && row("smaller")?.bytes == gib / 8 && row("smaller")?.processes == 1,
+                     "a process under 200 MB folds into the smaller row")
+        suite.expect(row("system")?.bytes == 3 * gib && row("system")?.processes == 2,
+                     "macOS's processes count each coalition total once and skip the unknown")
+        suite.expect(!rows.contains { $0.name == "other-user-tool" } && row("process:other-user-tool") == nil,
+                     "another user's own-looking row is never counted as the person's")
+        suite.expect(row("process:python3.11")?.bytes == gib, "a big process no app answers for is listed by name")
+        suite.expect(row("kernel")?.bytes == 9 * gib && row("tags")?.bytes == gib / 2, "kernel and tags rows")
+        suite.expect(rows.reduce(0) { $0 + $1.bytes } == used, "the rows add up to used")
+        suite.expect(row("unattributed")?.bytes == used - (4 * gib + gib / 64 + gib * 3 / 4 + gib / 8 + gib
+                                                          + 3 * gib + 9 * gib + gib / 2),
+                     "what no process reports is its own row")
+        suite.expect(zip(rows, rows.dropFirst()).allSatisfy { $0.bytes >= $1.bytes }, "rows are sorted by size")
+
+        let tight = MemoryBreakdown.rows(records: records, apps: [], uid: 501, owner: { $0 },
+                                         parts: MemoryUsedParts(app: 0, wired: 0, compressor: 0, tagStorage: 0),
+                                         used: gib)
+        suite.expect(!tight.contains { $0.kind == .unattributed } && !tight.contains { $0.bytes == 0 },
+                     "footprints above used leave no negative or empty row")
+        let noReading = MemoryBreakdown.rows(records: records, apps: [], uid: 501, owner: { $0 }, parts: nil, used: nil)
+        suite.expect(!noReading.contains { [.kernel, .tags, .unattributed].contains($0.kind) },
+                     "without a reading only process rows show")
+
+        let text = MemoryStrings.enUS
+        suite.expect(text.breakdownName(row("agent:claude")!) == "Claude Code sessions"
+                        && text.breakdownName(row("kernel")!) == "Kernel & GPU"
+                        && text.processes(1) == "1 process" && text.processes(3) == "3 processes",
+                     "All memory names its rows")
     }
 
     // MARK: Fixtures

@@ -33,8 +33,27 @@ struct ClaudeInstallRecord: Codable, Equatable {
         var installedAt: Date
     }
 
+    struct Orchestration: Codable, Equatable {
+        /// ~/.local/bin/claude-pool and ~/.local/bin/brim-5090 written by Brim.
+        var poolScript: String
+        var workstationScript: String
+        /// ~/.config/brim/workstation runtime folder.
+        var workstationDir: String
+        /// ~/.gemini/antigravity-cli/settings.json statusLine record.
+        var agySettings: String
+        var agyInserted: String
+        var agyCreatedFile: Bool
+        var agyBackup: String?
+        /// ~/.gemini/config/AGENTS.md routing block.
+        var agentsFile: String
+        var agentsCreatedFile: Bool
+        var agentsBackup: String?
+        var installedAt: Date
+    }
+
     var shell: Shell?
     var statusLine: StatusLine?
+    var orchestration: Orchestration?
 
     static func path(_ paths: ClaudeAccountsPaths) -> String { paths.stateDirectory + "/installs.json" }
 
@@ -461,6 +480,403 @@ enum ClaudeStatusLineInstall {
     }
 }
 
+// MARK: - Multi-agent orchestrator (`claude-pool`, Antigravity statusLine & `/teamwork`)
+
+/// Installs Brim's headless multi-account pool (`claude-pool`), 5090 workstation
+/// helper (`brim-5090` + `workstation/`), Antigravity CLI's stacked `statusLine`
+/// quota feed, and the global `~/.gemini/config/AGENTS.md` dynamic allocator
+/// rule used by Antigravity and `/teamwork`. Every piece is previewed before
+/// writing, backed up, and undone cleanly by `undo`.
+enum ClaudeOrchestrationInstall {
+    struct Templates: Equatable {
+        var poolScript: Data?
+        var workstationScript: Data?
+        var workstationFiles: [String: Data]
+    }
+
+    static let startMarker = "<!-- brim:allocator:start -->"
+    static let endMarker = "<!-- brim:allocator:end -->"
+    static let workstationFileNames = [
+        "stage0_verify.py",
+        "pool-5090.ps1",
+        "claude-exec.ps1",
+        "agy-slot-exec.ps1",
+        "pool-exec.ps1",
+        "slot-login.py",
+        "claude_conpty_login.py"
+    ]
+
+    static let agentsBlock = """
+        \(startMarker)
+        ## Brim Dynamic Multi-Account & Quota Allocator
+
+        Before starting multi-step orchestration or heavy test/build loops, run `brim-claude plan` (`<5 ms` local read, 0 network/tokens) and follow its live operating mode (`conserve_carbon`, `balanced`, `abundant_carbon`, or `carbon_exhausted`):
+
+        1. **Tier-1 Frontier Brains (`design` / `track-a`):** Keep **Gemini 4 Carbon (High)** (or `claude-pool --tier1 -p` when Carbon is exhausted) strictly on architecture, novel math/solver equations, writing concise file/line specs, and final git diff sign-off.
+        2. **Fast Scouts (`scout`):** Pass `Model: "flash"` on `invoke_subagent` for read-only codebase searches and file discovery (uses the separate Gemini Flash bucket at 0 Carbon High cost).
+        3. **Heavy Mechanical Mules & Track B Sweeps (`mule` / `track-b`):** Offload test-suite execution (`xcodebuild`, Docker, pytest), compiler-fix loops, `>200`-line log digests, and spec-driven plumbing to `claude-pool -p "<spec>"` (drains non-Tier-1 Claude Max/Team accounts in soonest-weekly-reset order with 5-hour rate-limit failover). For structured ML/autoresearch sweeps (`track-b`), pass `claude-pool --research-clean --guard-dir <worktree> -p "<brief>"`.
+        4. **Adversarial Review (`review`):** If `~/.claude/skills/glance-review/glance.mjs` is installed, run `claude-pool --glance-auto-reenable` then `glance.mjs` (falling back to `claude-pool -p` when exit code `8` indicates reviewers are switched off); otherwise run independent diff reviews via `claude-pool -p`.
+        \(endMarker)
+        """
+
+    static func poolLinkPath(home: String) -> String { home + "/.local/bin/claude-pool" }
+    static func workstationLinkPath(home: String) -> String { home + "/.local/bin/brim-5090" }
+    static func workstationDirPath(home: String) -> String { home + "/.config/brim/workstation" }
+    static func agySettingsPath(home: String) -> String { home + "/.gemini/antigravity-cli/settings.json" }
+    static func agentsPath(home: String) -> String { home + "/.gemini/config/AGENTS.md" }
+
+    static func agyCommand(helper: String) -> String {
+        ClaudeLaunchEnvironment.shellQuote(helper) + " agy-statusline"
+    }
+
+    static func isBrimsAgyStatusLine(_ value: Any?) -> Bool {
+        guard let object = ClaudeJSON.object(value), let command = ClaudeJSON.string(object["command"]) else { return false }
+        return command.contains("brim-claude") && command.contains("agy-statusline")
+    }
+
+    enum Status: Equatable {
+        case notInstalled
+        case installed
+        case partial
+        case blockedOtherStatusLine
+    }
+
+    static func status(home: String, helper: String, templates: Templates) -> Status {
+        let agyReal = ClaudeFileIO.realPath(agySettingsPath(home: home))
+        var agyOK = false
+        if let data = ClaudeFileIO.read(agyReal),
+           let json = ClaudeJSON.parse(data) as? [String: Any],
+           let sl = json["statusLine"], !(sl is NSNull) {
+            if isBrimsAgyStatusLine(sl),
+               ClaudeJSON.string(ClaudeJSON.object(sl)?["command"]) == agyCommand(helper: helper) {
+                agyOK = true
+            } else {
+                return .blockedOtherStatusLine
+            }
+        }
+        let poolOK = ClaudeFileIO.isRegularFile(poolLinkPath(home: home))
+            && (templates.poolScript == nil || ClaudeFileIO.read(poolLinkPath(home: home)) == templates.poolScript)
+        let wsOK = ClaudeFileIO.isRegularFile(workstationLinkPath(home: home))
+            && (templates.workstationScript == nil || ClaudeFileIO.read(workstationLinkPath(home: home)) == templates.workstationScript)
+        let agentsText = ClaudeFileIO.read(ClaudeFileIO.realPath(agentsPath(home: home)))
+            .map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let agentsOK = agentsText.contains(agentsBlock)
+
+        let count = [agyOK, poolOK, wsOK, agentsOK].filter { $0 }.count
+        switch count {
+        case 4: return .installed
+        case 0: return .notInstalled
+        default: return .partial
+        }
+    }
+
+    static func insertingAgyStatusLine(command: String, into text: String?) -> (text: String, inserted: String)? {
+        let entry: [String: Any] = [
+            "command": command,
+            "stack_with_default": true,
+            "type": "command"
+        ]
+        guard let value = try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .withoutEscapingSlashes])
+        else { return nil }
+        let pair = "\"statusLine\": " + String(decoding: value, as: UTF8.self)
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let inserted = "\n  " + pair + "\n"
+            return ("{" + inserted + "}\n", inserted)
+        }
+        guard let brace = text.firstIndex(where: { !$0.isWhitespace }), text[brace] == "{",
+              let original = ClaudeJSON.parse(Data(text.utf8)) as? [String: Any] else { return nil }
+        if original["statusLine"] != nil && !(original["statusLine"] is NSNull) {
+            // Replace Brim's own existing statusLine cleanly via sorted re-serialization only if needed;
+            // callers remove an older Brim insertion first.
+            return nil
+        }
+        let after = text[text.index(after: brace)...]
+        let empty = after.trimmingCharacters(in: .whitespacesAndNewlines) == "}"
+        let inserted = "\n  " + pair + (empty ? "\n" : ",")
+        let result = String(text[...brace]) + inserted + after
+        guard let parsed = ClaudeJSON.parse(Data(result.utf8)) as? [String: Any] else { return nil }
+        var expected = original
+        expected["statusLine"] = entry
+        guard NSDictionary(dictionary: parsed).isEqual(to: expected) else { return nil }
+        return (result, inserted)
+    }
+
+    static func upsertingAgentsBlock(into existing: String?) -> String {
+        guard let existing, !existing.isEmpty else {
+            return agentsBlock + "\n"
+        }
+        if let start = existing.range(of: startMarker),
+           let end = existing.range(of: endMarker, range: start.upperBound..<existing.endIndex) {
+            var updated = existing
+            updated.replaceSubrange(start.lowerBound..<end.upperBound, with: agentsBlock)
+            return updated
+        }
+        let separator = existing.hasSuffix("\n\n") ? "" : (existing.hasSuffix("\n") ? "\n" : "\n\n")
+        return existing + separator + agentsBlock + "\n"
+    }
+
+    static func removingAgentsBlock(from text: String) -> String? {
+        guard let start = text.range(of: startMarker),
+              let end = text.range(of: endMarker, range: start.upperBound..<text.endIndex) else { return nil }
+        var copy = text
+        var upper = end.upperBound
+        if upper < copy.endIndex, copy[upper] == "\n" { upper = copy.index(after: upper) }
+        var lower = start.lowerBound
+        if lower > copy.startIndex {
+            let prev = copy.index(before: lower)
+            if copy[prev] == "\n" { lower = prev }
+        }
+        copy.removeSubrange(lower..<upper)
+        return copy
+    }
+
+    static func plan(home: String, helper: String, templates: Templates) -> (lines: [String], problems: [String]) {
+        var lines: [String] = []
+        var problems: [String] = []
+
+        if !ClaudeFileIO.isRegularFile(ClaudeFileIO.realPath(helper)) {
+            problems.append("the helper \(helper) is missing from this copy of Brim")
+        }
+        if templates.poolScript == nil {
+            problems.append("the claude-pool script is missing from this copy of Brim")
+        }
+        if templates.workstationScript == nil {
+            problems.append("the brim-5090 script is missing from this copy of Brim")
+        }
+
+        let agyPath = agySettingsPath(home: home)
+        let agyReal = ClaudeFileIO.realPath(agyPath)
+        let agyText = ClaudeFileIO.read(agyReal).map { String(decoding: $0, as: UTF8.self) }
+        if ClaudeFileIO.exists(agyPath), agyText == nil {
+            problems.append("\(agyPath) could not be read")
+        } else if let agyText, let json = ClaudeJSON.parse(Data(agyText.utf8)) as? [String: Any],
+                  let sl = json["statusLine"], !(sl is NSNull), !isBrimsAgyStatusLine(sl) {
+            problems.append("\(agyPath) already sets another statusLine; Brim leaves it alone")
+        }
+
+        if problems.isEmpty {
+            lines.append("\(poolLinkPath(home: home)): install headless multi-account Claude pool runner (reserves Tier-1 Mythos, auto-rotates Opus 5.5)")
+            lines.append("\(workstationLinkPath(home: home)) & \(workstationDirPath(home: home)): install GPU workstation multi-slot auto-swap & Stage-0/AST research guard runtime")
+            lines.append("\(agyPath): add stacked Antigravity statusLine hook (`stack_with_default: true`, after backup) to track live Gemini quota & resets")
+            lines.append("\(agentsPath(home: home)): add bounded Brim dynamic allocator rules for Antigravity and `/teamwork` (after backup)")
+            lines.append("Undo removes every installed script, rule block, and statusLine hook cleanly.")
+        }
+        return (lines, problems)
+    }
+
+    static func install(home: String, helper: String, templates: Templates,
+                        paths: ClaudeAccountsPaths, now: Date = Date()) -> ClaudeInstallReport {
+        let planned = plan(home: home, helper: helper, templates: templates)
+        guard planned.problems.isEmpty,
+              let poolData = templates.poolScript,
+              let wsData = templates.workstationScript else {
+            return .refusal(planned.problems)
+        }
+        var record = ClaudeInstallRecord.load(paths)
+        var lines: [String] = []
+        let poolPath = poolLinkPath(home: home)
+        let wsPath = workstationLinkPath(home: home)
+        let wsDir = workstationDirPath(home: home)
+        let agyReal = ClaudeFileIO.realPath(agySettingsPath(home: home))
+        let agentsReal = ClaudeFileIO.realPath(agentsPath(home: home))
+
+        do {
+            try FileManager.default.createDirectory(atPath: (poolPath as NSString).deletingLastPathComponent,
+                                                    withIntermediateDirectories: true)
+            if ClaudeFileIO.read(poolPath) != poolData {
+                let poolBackup = (record.orchestration == nil && ClaudeFileIO.exists(poolPath))
+                    ? try ClaudeInstallFiles.backUp(poolPath, now: now) : nil
+                try ClaudeFileIO.writeAtomically(poolData, to: poolPath, mode: 0o755)
+                lines.append("\(poolPath): written" + (poolBackup.map { "; backup at \($0)" } ?? ""))
+            }
+            if ClaudeFileIO.read(wsPath) != wsData {
+                let wsBackup = (record.orchestration == nil && ClaudeFileIO.exists(wsPath))
+                    ? try ClaudeInstallFiles.backUp(wsPath, now: now) : nil
+                try ClaudeFileIO.writeAtomically(wsData, to: wsPath, mode: 0o755)
+                lines.append("\(wsPath): written" + (wsBackup.map { "; backup at \($0)" } ?? ""))
+            }
+            try FileManager.default.createDirectory(atPath: wsDir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            for (name, content) in templates.workstationFiles.sorted(by: { $0.key < $1.key }) {
+                let dst = wsDir + "/" + name
+                let mode: mode_t = name.hasSuffix(".py") ? 0o755 : 0o644
+                if ClaudeFileIO.read(dst) != content {
+                    try ClaudeFileIO.writeAtomically(content, to: dst, mode: mode)
+                }
+            }
+            lines.append("\(wsDir): workstation runtime staged")
+
+            // Antigravity stacked statusLine
+            var agyExisting = ClaudeFileIO.read(agyReal).map { String(decoding: $0, as: UTF8.self) }
+            let agyCreated = (agyExisting == nil)
+            var agyBackup = record.orchestration?.agyBackup
+            var agyInserted = record.orchestration?.agyInserted ?? ""
+            let targetCmd = agyCommand(helper: helper)
+
+            if let currentText = agyExisting,
+               let prevInserted = record.orchestration?.agyInserted,
+               !prevInserted.isEmpty,
+               let range = currentText.range(of: prevInserted) {
+                var stripped = currentText
+                stripped.removeSubrange(range)
+                agyExisting = stripped
+            }
+
+            let alreadyHasTarget: Bool = {
+                guard let t = agyExisting, let j = ClaudeJSON.parse(Data(t.utf8)) as? [String: Any],
+                      isBrimsAgyStatusLine(j["statusLine"]),
+                      ClaudeJSON.string(ClaudeJSON.object(j["statusLine"])?["command"]) == targetCmd else { return false }
+                return true
+            }()
+
+            if !alreadyHasTarget {
+                guard let edit = insertingAgyStatusLine(command: targetCmd, into: agyExisting) else {
+                    return .refusal(["\(agyReal) is not a JSON object Brim can add statusLine to safely"])
+                }
+                if !agyCreated && agyBackup == nil {
+                    agyBackup = try ClaudeInstallFiles.backUp(agyReal, now: now)
+                }
+                try FileManager.default.createDirectory(atPath: (agyReal as NSString).deletingLastPathComponent,
+                                                        withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try ClaudeFileIO.writeAtomically(Data(edit.text.utf8), to: agyReal,
+                                                 mode: ClaudeInstallFiles.mode(of: agyReal, otherwise: 0o600))
+                agyInserted = edit.inserted
+                lines.append("\(agyReal): Antigravity statusLine added" + (agyBackup.map { "; backup at \($0)" } ?? ""))
+            }
+
+            // Global ~/.gemini/config/AGENTS.md block
+            let agentsExisting = ClaudeFileIO.read(agentsReal).map { String(decoding: $0, as: UTF8.self) }
+            let agentsCreated = (agentsExisting == nil)
+            var agentsBackup = record.orchestration?.agentsBackup
+            let agentsUpdated = upsertingAgentsBlock(into: agentsExisting)
+            if agentsExisting != agentsUpdated {
+                if !agentsCreated && agentsBackup == nil {
+                    agentsBackup = try ClaudeInstallFiles.backUp(agentsReal, now: now)
+                }
+                try FileManager.default.createDirectory(atPath: (agentsReal as NSString).deletingLastPathComponent,
+                                                        withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try ClaudeFileIO.writeAtomically(Data(agentsUpdated.utf8), to: agentsReal,
+                                                 mode: ClaudeInstallFiles.mode(of: agentsReal, otherwise: 0o644))
+                lines.append("\(agentsReal): allocator & /teamwork routing rules updated" + (agentsBackup.map { "; backup at \($0)" } ?? ""))
+            }
+
+            record.orchestration = ClaudeInstallRecord.Orchestration(
+                poolScript: poolPath,
+                workstationScript: wsPath,
+                workstationDir: wsDir,
+                agySettings: agyReal,
+                agyInserted: agyInserted,
+                agyCreatedFile: agyCreated,
+                agyBackup: agyBackup,
+                agentsFile: agentsReal,
+                agentsCreatedFile: agentsCreated,
+                agentsBackup: agentsBackup,
+                installedAt: now
+            )
+            try record.save(paths)
+        } catch {
+            lines.append("FAILED: \(error)")
+            return ClaudeInstallReport(lines: lines, refused: false, failures: 1)
+        }
+        if lines.isEmpty { lines.append("Everything was already in place.") }
+        return ClaudeInstallReport(lines: lines, refused: false, failures: 0)
+    }
+
+    static func undoPlan(paths: ClaudeAccountsPaths) -> [String] {
+        guard let orch = ClaudeInstallRecord.load(paths).orchestration else {
+            return ["Brim has not installed the multi-agent orchestrator."]
+        }
+        return [
+            "\(orch.poolScript): delete",
+            "\(orch.workstationScript): delete",
+            "\(orch.workstationDir): remove staged workstation scripts",
+            "\(orch.agySettings): remove the statusLine Brim added",
+            "\(orch.agentsFile): remove the Brim allocator block"
+        ]
+    }
+
+    static func undo(paths: ClaudeAccountsPaths) -> ClaudeInstallReport {
+        var record = ClaudeInstallRecord.load(paths)
+        guard let orch = record.orchestration else {
+            return .refusal(["Brim has not installed the multi-agent orchestrator."])
+        }
+        var lines: [String] = []
+        var failures = 0
+
+        for file in [orch.poolScript, orch.workstationScript] where ClaudeFileIO.isRegularFile(file) {
+            if unlink(file) == 0 {
+                lines.append("\(file): deleted")
+            } else {
+                failures += 1
+                lines.append("\(file): FAILED to delete (errno \(errno))")
+            }
+        }
+
+        if ClaudeFileIO.isDirectory(orch.workstationDir) {
+            for name in workstationFileNames {
+                let candidate = orch.workstationDir + "/" + name
+                if ClaudeFileIO.isRegularFile(candidate), unlink(candidate) != 0 {
+                    failures += 1
+                    lines.append("\(candidate): FAILED to delete (errno \(errno))")
+                }
+            }
+            if rmdir(orch.workstationDir) == 0 {
+                lines.append("\(orch.workstationDir): removed")
+            } else {
+                lines.append("\(orch.workstationDir): staged scripts removed (kept folder with user files)")
+            }
+        }
+
+        if !orch.agyInserted.isEmpty,
+           let text = ClaudeFileIO.read(orch.agySettings).map({ String(decoding: $0, as: UTF8.self) }),
+           let range = text.range(of: orch.agyInserted),
+           let current = ClaudeJSON.parse(Data(text.utf8)) as? [String: Any] {
+            var updated = text
+            updated.removeSubrange(range)
+            var expected = current
+            expected["statusLine"] = nil
+            let trimmed = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                if orch.agyCreatedFile && expected.isEmpty && (trimmed == "{}" || trimmed == "{\n}") {
+                    _ = unlink(orch.agySettings)
+                } else if let parsed = ClaudeJSON.parse(Data(updated.utf8)) as? [String: Any],
+                          NSDictionary(dictionary: parsed).isEqual(to: expected) {
+                    try ClaudeFileIO.writeAtomically(Data(updated.utf8), to: orch.agySettings,
+                                                     mode: ClaudeInstallFiles.mode(of: orch.agySettings, otherwise: 0o600))
+                }
+                lines.append("\(orch.agySettings): statusLine removed")
+            } catch {
+                failures += 1
+                lines.append("\(orch.agySettings): FAILED to remove statusLine (\(error))")
+            }
+        }
+
+        if let agentsText = ClaudeFileIO.read(orch.agentsFile).map({ String(decoding: $0, as: UTF8.self) }),
+           let stripped = removingAgentsBlock(from: agentsText) {
+            do {
+                if orch.agentsCreatedFile && stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    _ = unlink(orch.agentsFile)
+                    lines.append("\(orch.agentsFile): deleted")
+                } else {
+                    try ClaudeFileIO.writeAtomically(Data(stripped.utf8), to: orch.agentsFile,
+                                                     mode: ClaudeInstallFiles.mode(of: orch.agentsFile, otherwise: 0o644))
+                    lines.append("\(orch.agentsFile): allocator block removed")
+                }
+            } catch {
+                failures += 1
+                lines.append("\(orch.agentsFile): FAILED to update (\(error))")
+            }
+        }
+
+        record.orchestration = nil
+        do { try record.save(paths) } catch {
+            failures += 1
+            lines.append("could not update \(ClaudeInstallRecord.path(paths)): \(error)")
+        }
+        return ClaudeInstallReport(lines: lines, refused: false, failures: failures)
+    }
+}
+
 // MARK: - Uninstall
 
 /// What Brim put outside its own folders, taken back when Brim itself is
@@ -480,6 +896,7 @@ enum ClaudeInstallsRemoval {
     static func undoAll(paths: ClaudeAccountsPaths, home: String) -> [String] {
         let record = ClaudeInstallRecord.load(paths)
         var lines: [String] = []
+        if record.orchestration != nil { lines += ClaudeOrchestrationInstall.undo(paths: paths).lines }
         if record.statusLine != nil { lines += ClaudeStatusLineInstall.undo(paths: paths).lines }
         if record.shell != nil { lines += ClaudeShellIntegration.undo(paths: paths).lines }
         return lines + checkIn(paths: paths, home: home)

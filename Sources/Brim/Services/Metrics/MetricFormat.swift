@@ -68,6 +68,28 @@ struct DiskIOCounters: Equatable {
 ///
 /// Everything here depends only on Foundation — no IOKit, no AppKit, no UI — so
 /// it compiles and runs standalone in the unit-test target (`./build.sh --test`).
+/// What Memory Used is made of. The parts add up to `used`, so the Memory
+/// panel can show where the total comes from (T-57).
+struct MemoryUsedParts: Codable, Equatable {
+    /// Anonymous pages that are not purgeable: what processes hold.
+    var app: UInt64
+    /// Wired pages: the kernel, drivers and GPU memory. No process owns them.
+    var wired: UInt64
+    /// RAM the compressor occupies.
+    var compressor: UInt64
+    /// Tag-storage pages holding memory tags (0 on Macs without them).
+    var tagStorage: UInt64
+
+    /// The parts' sum, clamped to physical memory.
+    func used(total: UInt64) -> UInt64 {
+        let (sum, overflow) = [wired, compressor, tagStorage].reduce((app, false)) { partial, part in
+            let next = partial.0.addingReportingOverflow(part)
+            return (next.partialValue, partial.1 || next.overflow)
+        }
+        return overflow ? total : min(sum, total)
+    }
+}
+
 enum MetricFormat {
     /// Numbers follow the reader's region, not the app's language: macOS keeps
     /// those two settings apart, and many regions write a decimal with a
@@ -77,28 +99,27 @@ enum MetricFormat {
 
     // MARK: Memory
 
-    /// Matches Activity Monitor's Memory Used: app memory, wired memory,
-    /// compressed memory and the reserved tagged-memory storage region.
-    static func memoryUsed(totalBytes: UInt64,
-                           appBytes: UInt64,
-                           pageSize: UInt64,
-                           wiredPages: UInt64,
-                           compressorPages: UInt64,
-                           tagStoragePages: UInt64) -> UInt64 {
-        guard totalBytes > 0, pageSize > 0 else { return 0 }
-        let wiredBytes = wiredPages.multipliedReportingOverflow(by: pageSize)
-        guard !wiredBytes.overflow else { return 0 }
-        let compressedBytes = compressorPages.multipliedReportingOverflow(by: pageSize)
-        guard !compressedBytes.overflow else { return 0 }
-        let tagStorageBytes = tagStoragePages.multipliedReportingOverflow(by: pageSize)
-        guard !tagStorageBytes.overflow else { return 0 }
-        let appAndWired = appBytes.addingReportingOverflow(wiredBytes.partialValue)
-        guard !appAndWired.overflow else { return 0 }
-        let withCompressed = appAndWired.partialValue.addingReportingOverflow(compressedBytes.partialValue)
-        guard !withCompressed.overflow else { return 0 }
-        let usedBytes = withCompressed.partialValue.addingReportingOverflow(tagStorageBytes.partialValue)
-        guard !usedBytes.overflow else { return 0 }
-        return min(usedBytes.partialValue, totalBytes)
+    /// The parts of Memory Used: app memory, wired memory (kernel and GPU),
+    /// compressed memory and the tag-storage pages that hold memory tags.
+    /// Tag-storage pages lent out for regular data are already in app or
+    /// wired memory, and free ones hold nothing, so only the tag-holding
+    /// pages are added (T-57: adding the whole region, as Activity Monitor
+    /// does, counted 3.3 GB twice on a 128 GB M5). Nil when the input is
+    /// impossible (no page size, no memory, a count that overflows).
+    static func memoryUsedParts(totalBytes: UInt64,
+                                appBytes: UInt64,
+                                pageSize: UInt64,
+                                wiredPages: UInt64,
+                                compressorPages: UInt64,
+                                tagHoldingPages: UInt64) -> MemoryUsedParts? {
+        guard totalBytes > 0, pageSize > 0 else { return nil }
+        let wired = wiredPages.multipliedReportingOverflow(by: pageSize)
+        let compressor = compressorPages.multipliedReportingOverflow(by: pageSize)
+        let tags = tagHoldingPages.multipliedReportingOverflow(by: pageSize)
+        guard !wired.overflow, !compressor.overflow, !tags.overflow else { return nil }
+        return MemoryUsedParts(app: min(appBytes, totalBytes), wired: min(wired.partialValue, totalBytes),
+                               compressor: min(compressor.partialValue, totalBytes),
+                               tagStorage: min(tags.partialValue, totalBytes))
     }
 
     /// Purgeable internal pages do not count because the system can reclaim

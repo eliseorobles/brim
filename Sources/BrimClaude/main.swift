@@ -18,4 +18,4 @@ let result = ClaudeHelper.run(arguments, input: { FileHandle.standardInput.readD
 if !result.stdout.isEmpty { FileHandle.standardOutput.write(Data(result.stdout.utf8)) }
 if !result.stderr.isEmpty { FileHandle.standardError.write(Data(result.stderr.utf8)) }
 // A status line must never fail the session it draws for.
-exit(arguments.first == "statusline" ? 0 : result.status)
+exit(arguments.first == "statusline" || arguments.first == "agy-statusline" ? 0 : result.status)

@@ -263,6 +263,11 @@ extension AppFeature {
             return FeatureSettingsDestination(.clipboard, sectionAnchor: .clipboardHistory)
         case .pastePlain:
             return FeatureSettingsDestination(.clipboard, sectionAnchor: .pastePlain)
+        // Sound has no settings of its own, so the hub is its page and its
+        // row there shows no link. A section anchor would also give it a row
+        // in the Settings sidebar, pointing at someone else's section.
+        case .sound:
+            return FeatureSettingsDestination(.features)
         case .keepAwake:
             return FeatureSettingsDestination(.energy, sectionAnchor: .keepAwake)
         case .cleaner: return FeatureSettingsDestination(.cleaner)

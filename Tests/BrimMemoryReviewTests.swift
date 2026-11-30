@@ -204,7 +204,7 @@ extension BrimMemoryTests {
     /// (and the automatic tier) with pressure normal and nothing swapped out.
     private static func unreadSwap(_ suite: TestSuite) {
         let stats = VMStatisticsSnapshot(wiredPages: 0, purgeablePages: 0, compressorPages: 0, externalPages: 0,
-                                         internalPages: 0, tagStoragePages: 0, swapIns: 10, swapOuts: 20,
+                                         internalPages: 0, tagHoldingPages: 0, swapIns: 10, swapOuts: 20,
                                          uncompressedPagesInCompressor: 30)
         func read(swap: (used: UInt64, total: UInt64)?) -> MemoryMeasurement? {
             MemoryMeasurement.reading(stats: stats, used: gigabytes(100), total: gigabytes(128),

@@ -72,6 +72,7 @@ struct ShortcutsSettings: View {
     private func groupTitle(_ group: FeatureGroup) -> String {
         switch group {
         case .clipboardFiles: return hub.groupClipboardFiles
+        case .sound: return FeatureStrings.sound(l10n.language).title
         case .energyDisplay: return hub.groupEnergyDisplay
         case .tools: return hub.groupTools
         case .dynamicIsland: return FeatureStrings.notch(l10n.language).title

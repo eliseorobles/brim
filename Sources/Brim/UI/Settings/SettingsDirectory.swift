@@ -351,8 +351,10 @@ enum SettingsDirectory {
                                       keywords: [FeatureStrings.claudeAccounts(language).commandsTitle,
                                                  FeatureStrings.claudeAccounts(language).shellTitle,
                                                  FeatureStrings.claudeAccounts(language).statusLineTitle,
+                                                 FeatureStrings.claudeAccounts(language).orchestratorTitle,
                                                  FeatureStrings.claudeAccounts(language).mcpTitle,
-                                                 "Claude", "account", "accounts", "cc", "cx", "sign in", "MCP"]),
+                                                 "Claude", "account", "accounts", "cc", "cx", "sign in", "MCP",
+                                                 "orchestrator", "allocator", "claude-pool", "Antigravity", "Gemini"]),
             ]),
             (categories.utilities, [
                 SettingsDirectoryItem(page: .notch,

@@ -10,7 +10,7 @@ protocol PanelOrderItem: RawRepresentable, CaseIterable, Hashable where RawValue
 /// stable identifiers persisted in the saved order and the collapsed set, so
 /// renaming a case would orphan a user's stored layout — keep them stable.
 enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
-    case keepAwake, system, network, disk, power, fanControl, utilities, controls, memory, claude
+    case keepAwake, system, network, disk, power, fanControl, utilities, controls, sound, memory, claude
 
     var id: String { rawValue }
 
@@ -25,6 +25,7 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         case .fanControl: return FeatureStrings.fanControl(L10n.shared.language).title
         case .utilities: return s.utilitiesSection
         case .controls: return s.quickControlsSection
+        case .sound: return FeatureStrings.sound(L10n.shared.language).title
         case .memory: return FeatureStrings.memory(L10n.shared.language).title
         case .claude: return FeatureStrings.claudeAccounts(L10n.shared.language).title
         }
@@ -40,6 +41,7 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         case .fanControl: return "fanblades.fill"
         case .utilities: return "wrench.and.screwdriver.fill"
         case .controls: return "switch.2"
+        case .sound: return "speaker.wave.2.fill"
         case .memory: return "memorychip"
         case .claude: return "sparkles"
         }
@@ -58,6 +60,7 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         case .fanControl: return DefaultsKey.panelShowFanControl
         case .utilities: return DefaultsKey.panelShowUtilities
         case .controls: return DefaultsKey.panelShowControls
+        case .sound: return DefaultsKey.panelShowSound
         case .memory: return DefaultsKey.panelShowMemory
         case .claude: return DefaultsKey.panelShowClaude
         }
@@ -80,6 +83,7 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         case .fanControl: return [.fanControl]
         case .utilities: return [.cleaner, .homebrew, .appUpdates, .clipboardHistory, .uninstaller, .portManager]
         case .controls: return [.notch]
+        case .sound: return [.sound]
         // The Memory section belongs to the Memory monitor feature,
         // the Claude accounts section to the AI agents feature; both work
         // without the Dynamic Island.

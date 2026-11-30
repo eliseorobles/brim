@@ -66,6 +66,12 @@ enum ClaudeHelper {
                                                               "<folder>\\n<session-id for -c>" (empty: run the arguments as given)
                brim-claude account-name <text>                print the account whose label <text> is (exit 0), else nothing (exit 1)
                brim-claude resolve                            show accounts, readings, ranking and live sessions
+               brim-claude plan [--task <kind>] [--json]      dynamic multi-provider runway & task routing (design, track-a, track-b, review, scout, mule)
+               brim-claude cooldown <account> [--minutes <n> | --until <iso> | --clear] [--refresh]
+                                                              record or clear a headless rate-limit cooldown
+               brim-claude agy-statusline [--print]           Antigravity CLI statusLine hook (records live Gemini quota; exits 0)
+               brim-claude agy-record --email <e> --remaining <0..100> [--plan <p>] [--resets <iso> | --resets-in-days <d>]
+                                                              record an Antigravity account's quota state (e.g. an exhausted 2nd account)
                brim-claude <https link>                       Brim's BROWSER while it signs in: hands the link to Brim
                brim-claude --selftest
 
@@ -97,7 +103,11 @@ enum ClaudeHelper {
         let rest = Array(arguments.dropFirst())
         switch arguments.first {
         case "statusline": return statusline(input: input(), context: context).result
+        case "agy-statusline": return agyStatusline(rest, input: input(), context: context).result
+        case "agy-record": return agyRecord(rest, context: context)
         case "pick": return pick(rest, context: context)
+        case "cooldown": return cooldown(rest, context: context)
+        case "plan", "allocate": return plan(rest, context: context)
         case "move": return move(rest, context: context)
         case "resume": return resume(rest, context: context)
         case "account-name": return accountName(rest, context: context)
@@ -112,6 +122,7 @@ enum ClaudeHelper {
 
     struct Options {
         var values: [String: String] = [:]
+        var multiValues: [String: [String]] = [:]
         var positional: [String] = []
         var error: String?
     }
@@ -124,13 +135,18 @@ enum ClaudeHelper {
             index += 1
             if let equals = argument.firstIndex(of: "="), argument.hasPrefix("--"),
                valued.contains(String(argument[..<equals])) {
-                options.values[String(argument[..<equals])] = String(argument[argument.index(after: equals)...])
+                let key = String(argument[..<equals])
+                let val = String(argument[argument.index(after: equals)...])
+                options.values[key] = val
+                options.multiValues[key, default: []].append(val)
             } else if valued.contains(argument) {
                 guard index < arguments.count else {
                     options.error = "\(argument) needs a value"
                     return options
                 }
-                options.values[argument] = arguments[index]
+                let val = arguments[index]
+                options.values[argument] = val
+                options.multiValues[argument, default: []].append(val)
                 index += 1
             } else if flags.contains(argument) {
                 options.values[argument] = ""
@@ -183,7 +199,7 @@ enum ClaudeHelper {
                     try context.paths.ensureDirectory(context.paths.liveDirectory)
                     // A new helper process runs on every render: one stable
                     // temporary name under a lock, not a new path each time.
-                    try ClaudeFileIO.writeAtomically(data, to: path, temporary: .stableLocked)
+                    try writeStatusLineFile(data, to: path)
                     wrote = true
                 } catch {
                     // The session's status line matters more than the record.
@@ -201,6 +217,12 @@ enum ClaudeHelper {
         }
         let line = renderStatusLine(label: label, input: parsed, scoped: scoped, now: context.now, color: context.useColor)
         return (.ok(line), wrote)
+    }
+
+    /// Writes a status-line live record (`live/` or `antigravity/`) using one
+    /// locked temporary name so `fseventsd` never accumulates unique paths.
+    static func writeStatusLineFile(_ data: Data, to path: String) throws {
+        try ClaudeFileIO.writeAtomically(data, to: path, temporary: .stableLocked)
     }
 
     static func renderStatusLine(label: String, input: ClaudeStatusLineInput, scoped: ClaudeScopedWindow?,
@@ -342,8 +364,15 @@ enum ClaudeHelper {
     /// Asks the app for a fresh check when a window that decides for the
     /// chosen account is older than 15 minutes (ClaudeAccountRanking.needsRefresh).
     static func pick(_ arguments: [String], context: ClaudeHelperContext) -> ClaudeHelperResult {
-        let parsed = options(arguments, valued: ["--cwd", "--model", "--account"])
+        let parsed = options(
+            arguments,
+            valued: ["--cwd", "--model", "--account", "--exclude"],
+            flags: ["--pool", "--tier1", "--allow-tier1", "--fallback-opus", "--refresh", "--no-sync", "--with-model"]
+        )
         if let error = parsed.error { return .fail(1, "brim-claude pick: \(error)\n" + usage) }
+        if parsed.values["--pool"] != nil && parsed.values["--tier1"] != nil {
+            return .fail(1, "brim-claude pick: --pool and --tier1 cannot be combined")
+        }
         let file = ClaudeAccountsFile.load(context.paths)
         // A name that is no account's fails before anything syncs (T-50).
         var named: ClaudeAccount?
@@ -352,8 +381,13 @@ enum ClaudeHelper {
             guard let account = match.account else { return .fail(2, match.problem) }
             named = account
         }
-        let notes = divergedNotes(syncHere(cwd: parsed.values["--cwd"] ?? context.currentDirectory, accounts: file?.accounts ?? [],
-                                           context: context))
+        let notes: String
+        if parsed.values["--no-sync"] != nil {
+            notes = ""
+        } else {
+            notes = divergedNotes(syncHere(cwd: parsed.values["--cwd"] ?? context.currentDirectory,
+                                           accounts: file?.accounts ?? [], context: context))
+        }
         var picked = pickAccount(parsed, named: named, file: file, context: context)
         if picked.status == 0 { picked.stderr = notes + picked.stderr }
         return picked
@@ -361,20 +395,103 @@ enum ClaudeHelper {
 
     private static func pickAccount(_ parsed: Options, named: ClaudeAccount?, file: ClaudeAccountsFile?,
                                     context: ClaudeHelperContext) -> ClaudeHelperResult {
+        let withModel = parsed.values["--with-model"] != nil
+        let forceRefresh = parsed.values["--refresh"] != nil
+
+        func formatPicked(_ account: ClaudeAccount, modelId: String) -> ClaudeHelperResult {
+            if forceRefresh {
+                requestRefresh(account, reason: "headless-pick", context: context)
+            }
+            if withModel {
+                return .ok("\(account.folder)\n\(modelId)\n\(displayLabel(account, folder: account.folder))")
+            }
+            return .ok(account.folder)
+        }
+
         if parsed.values["--account"] != nil {
             // The default account without accounts.json.
-            guard let file, let account = named else { return .ok("") }
+            guard let file, let account = named else {
+                return withModel ? .ok("\nclaude-opus-5-5\ndefault") : .ok("")
+            }
             let launch = launchFolder(account, in: file, context: context)
             guard let folder = launch.account else {
                 return .fail(2, "brim-claude: \(account.label) cannot be launched: \(launch.problem ?? "no folder")")
             }
             waitWhileMigrating(folder, context: context)
-            return .ok(folder.folder)
+            let caps = ClaudeModelCatalog.capabilities(for: folder, home: context.home)
+            let modelId = parsed.values["--tier1"] != nil
+                ? (caps.uncappedMythosModel ?? caps.opusModel)
+                : (parsed.values["--model"] ?? caps.opusModel)
+            return formatPicked(folder, modelId: modelId)
         }
-        guard let file else { return .ok("") }
-        guard let account = chosen(file, model: parsed.values["--model"], context: context)?.account else { return .ok("") }
+
+        let excludes = Set((parsed.multiValues["--exclude"] ?? [])
+            .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+            .filter { !$0.isEmpty })
+        let isPoolMode = parsed.values["--pool"] != nil || parsed.values["--tier1"] != nil || !excludes.isEmpty
+
+        if isPoolMode {
+            guard file != nil else {
+                if !excludes.isEmpty { return .fail(4, "brim-claude pick: no usable Claude account left") }
+                return withModel ? .ok("\nclaude-opus-5-5\ndefault") : .ok("")
+            }
+            let summary = ClaudeDynamicAllocator.evaluate(context: context, exclude: excludes)
+            let chosenEntry: ClaudeAllocationSummary.ClaudePoolAccount?
+            let chosenModel: String
+            if parsed.values["--tier1"] != nil {
+                if let mythos = summary.tier1MythosAccounts.first(where: \.rank.isUsable) {
+                    chosenEntry = mythos
+                    chosenModel = mythos.capabilities.uncappedMythosModel ?? mythos.capabilities.opusModel
+                } else if parsed.values["--fallback-opus"] != nil,
+                          let opus = summary.opusPoolAccounts.first(where: \.rank.isUsable) {
+                    chosenEntry = opus
+                    chosenModel = opus.capabilities.opusModel
+                } else {
+                    return .fail(4, "brim-claude pick: no usable Tier-1 Mythos Claude account available")
+                }
+            } else if parsed.values["--pool"] != nil {
+                if let opus = summary.opusPoolAccounts.first(where: \.rank.isUsable) {
+                    chosenEntry = opus
+                    chosenModel = parsed.values["--model"] ?? opus.capabilities.opusModel
+                } else if parsed.values["--allow-tier1"] != nil,
+                          let fallback = summary.tier1MythosAccounts.first(where: \.rank.isUsable) {
+                    chosenEntry = fallback
+                    chosenModel = parsed.values["--model"] ?? fallback.capabilities.opusModel
+                } else {
+                    return .fail(4, "brim-claude pick: no usable non-Mythos pool account available")
+                }
+            } else {
+                let allUsable = (summary.opusPoolAccounts + summary.tier1MythosAccounts).filter(\.rank.isUsable)
+                guard let first = allUsable.first else {
+                    return .fail(4, "brim-claude pick: no usable Claude account left")
+                }
+                chosenEntry = first
+                chosenModel = parsed.values["--model"] ?? first.capabilities.opusModel
+            }
+            guard let entry = chosenEntry else {
+                return .fail(4, "brim-claude pick: no usable Claude account left")
+            }
+            let account = entry.rank.account
+            if let file {
+                let readings = ClaudeAccountRanking.readings(file, live: ClaudeLiveFile.loadAll(context.paths))
+                if ClaudeAccountRanking.needsRefresh(ClaudeAccountRanking.reading(entry.rank.folders, readings),
+                                                     model: chosenModel, now: context.now) {
+                    requestRefresh(account, reason: "pool-pick", context: context)
+                }
+            }
+            waitWhileMigrating(account, context: context)
+            return formatPicked(account, modelId: chosenModel)
+        }
+
+        guard let file else {
+            return withModel ? .ok("\nclaude-opus-5-5\ndefault") : .ok("")
+        }
+        guard let account = chosen(file, model: parsed.values["--model"], context: context)?.account else {
+            return withModel ? .ok("\nclaude-opus-5-5\ndefault") : .ok("")
+        }
         waitWhileMigrating(account, context: context)
-        return .ok(account.folder)
+        let caps = ClaudeModelCatalog.capabilities(for: account, home: context.home)
+        return formatPicked(account, modelId: parsed.values["--model"] ?? caps.opusModel)
     }
 
     /// Before a session starts on `account`, or a conversation is copied into
@@ -399,8 +516,13 @@ enum ClaudeHelper {
         // launched still names its account; only accounts with no folder to
         // launch in drop out.
         let isLaunchable = launchable(context)
-        let ranked = ClaudeAccountRanking.rank(file.accounts, readings: readings, model: model, now: context.now,
-                                               launchable: isLaunchable).filter { isLaunchable($0.account) }
+        let cooldowns = ClaudeAccountCooldowns.load(context.paths, now: context.now)
+        let ranked = ClaudeAccountCooldowns.apply(
+            cooldowns,
+            to: ClaudeAccountRanking.rank(file.accounts, readings: readings, model: model, now: context.now,
+                                          launchable: isLaunchable).filter { isLaunchable($0.account) },
+            now: context.now
+        )
         var chosen: ClaudeAccountRank?
         if case .account(let id) = file.newSessions { chosen = ranked.first { $0.contains(id) } }
         guard let chosen = chosen ?? ranked.first else { return nil }
@@ -1062,6 +1184,162 @@ enum ClaudeHelper {
             : String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 
+    // MARK: allocator, cooldown & Antigravity statusline
+
+    /// Records or clears a headless rate-limit cooldown so parallel `claude-pool`
+    /// workers steer to the next ranked account immediately while `Brim.app`
+    /// runs its background `get_usage` refresh.
+    static func cooldown(_ arguments: [String], context: ClaudeHelperContext) -> ClaudeHelperResult {
+        let parsed = options(arguments, valued: ["--minutes", "--until", "--reason"], flags: ["--clear", "--refresh"])
+        if let error = parsed.error { return .fail(1, "brim-claude cooldown: \(error)\n" + usage) }
+        guard parsed.positional.count == 1, let target = parsed.positional.first else {
+            return .fail(1, "brim-claude cooldown: expected one account label or folder\n" + usage)
+        }
+        let file = ClaudeAccountsFile.load(context.paths)
+        let resolvedFolder: String
+        let matchedAccount: ClaudeAccount?
+        if target.isEmpty || target == ClaudeAccountKey.defaultKey || target == context.home + "/.claude" {
+            resolvedFolder = ""
+            matchedAccount = file?.account(id: ClaudeAccountKey.defaultKey)
+        } else if target.hasPrefix("/") {
+            resolvedFolder = target
+            matchedAccount = file?.account(id: ClaudeAccountKey.key(forFolder: target))
+        } else {
+            let match = Self.account(named: target, in: file, context: context)
+            guard let account = match.account else { return .fail(2, match.problem) }
+            resolvedFolder = account.folder
+            matchedAccount = account
+        }
+        let key = ClaudeAccountKey.key(forFolder: resolvedFolder)
+        if parsed.values["--refresh"] != nil, let matchedAccount {
+            requestRefresh(matchedAccount, reason: "cooldown", context: context)
+        }
+        if parsed.values["--clear"] != nil {
+            guard ClaudeAccountCooldowns.clear(key: key, paths: context.paths, now: context.now) else {
+                return .fail(1, "brim-claude cooldown: could not update cooldowns.json")
+            }
+            return .ok("cleared \(key)")
+        }
+        let until: Date
+        if let iso = parsed.values["--until"] {
+            guard let parsedDate = ClaudeDate.parse(iso) else {
+                return .fail(1, "brim-claude cooldown: invalid ISO 8601 date \(iso)")
+            }
+            until = parsedDate
+        } else if let minutesText = parsed.values["--minutes"] {
+            guard let minutes = Double(minutesText), minutes > 0 else {
+                return .fail(1, "brim-claude cooldown: --minutes must be a positive number")
+            }
+            until = context.now.addingTimeInterval(minutes * 60)
+        } else {
+            until = context.now.addingTimeInterval(ClaudeAccountCooldowns.defaultDuration)
+        }
+        let reason = parsed.values["--reason"] ?? "rate_limit"
+        guard ClaudeAccountCooldowns.record(key: key, until: until, reason: reason,
+                                            paths: context.paths, now: context.now) else {
+            return .fail(1, "brim-claude cooldown: could not write cooldowns.json")
+        }
+        return .ok("\(key) cooling down until \(ClaudeDate.format(until))")
+    }
+
+    /// Antigravity CLI's custom `statusLine` command (`stack_with_default: true`).
+    /// Saves live account & bucket quota to `antigravity/<key>.json` only when a
+    /// whole-number percent, reset time, model or plan changed, and exits 0.
+    static func agyStatusline(_ arguments: [String], input: Data,
+                              context: ClaudeHelperContext) -> (result: ClaudeHelperResult, wroteFile: Bool) {
+        let parsed = options(arguments, valued: [], flags: ["--print"])
+        guard let snapshot = AntigravityUsageStore.parseStatusLine(input, now: context.now) else {
+            return (ClaudeHelperResult(status: 0, stdout: "", stderr: ""), false)
+        }
+        let wrote = AntigravityUsageStore.save(snapshot, paths: context.paths)
+        if parsed.values["--print"] != nil {
+            let state = AntigravityUsageStore.assess(snapshot, now: context.now)
+            let reset = state.carbonResetsAt.map { " " + ClaudeDynamicAllocator.shortRelative($0, now: context.now) } ?? ""
+            return (.ok("agy:\(snapshot.displayLabel) | carbon \(Int(state.carbonRemainingPercent.rounded()))% left\(reset)"), wrote)
+        }
+        return (ClaudeHelperResult(status: 0, stdout: "", stderr: ""), wrote)
+    }
+
+    /// Manually or remotely records an Antigravity account's quota state (for
+    /// example, registering a 2nd Gemini account that is currently at 0% for 6
+    /// days without needing to sign out of the active account).
+    static func agyRecord(_ arguments: [String], context: ClaudeHelperContext) -> ClaudeHelperResult {
+        let parsed = options(arguments, valued: ["--email", "--plan", "--remaining", "--flash-remaining", "--resets", "--resets-in-days"])
+        if let error = parsed.error { return .fail(1, "brim-claude agy-record: \(error)\n" + usage) }
+        guard let emailRaw = parsed.values["--email"]?.trimmingCharacters(in: .whitespacesAndNewlines), !emailRaw.isEmpty else {
+            return .fail(1, "brim-claude agy-record: --email is required")
+        }
+        guard let remText = parsed.values["--remaining"], let remPercent = Double(remText),
+              remPercent >= 0, remPercent <= 100 else {
+            return .fail(1, "brim-claude agy-record: --remaining must be 0...100")
+        }
+        let flashPercent = parsed.values["--flash-remaining"].flatMap(Double.init) ?? remPercent
+        var resetsAt: Date?
+        if let iso = parsed.values["--resets"] {
+            guard let date = ClaudeDate.parse(iso) else {
+                return .fail(1, "brim-claude agy-record: --resets must be an ISO 8601 timestamp")
+            }
+            resetsAt = date
+        } else if let daysText = parsed.values["--resets-in-days"] {
+            guard let days = Double(daysText), days >= 0 else {
+                return .fail(1, "brim-claude agy-record: --resets-in-days must be >= 0")
+            }
+            resetsAt = context.now.addingTimeInterval(days * 86_400)
+        }
+        var buckets = [
+            AntigravityQuotaBucket(id: "gemini-weekly", remainingFraction: remPercent / 100.0,
+                                   resetsAt: resetsAt, disabled: remPercent <= 0)
+        ]
+        if abs(flashPercent - remPercent) > 0.001 {
+            buckets.append(AntigravityQuotaBucket(id: "gemini-flash-weekly", remainingFraction: flashPercent / 100.0,
+                                                  resetsAt: resetsAt, disabled: flashPercent <= 0))
+        }
+        let file = AntigravityAccountFile(
+            key: AntigravityUsageStore.key(forIdentifier: emailRaw),
+            email: emailRaw,
+            planTier: parsed.values["--plan"],
+            activeModelId: nil,
+            observedAt: context.now,
+            source: "manual",
+            buckets: buckets
+        )
+        do {
+            try context.paths.ensureDirectory(context.paths.antigravityDirectory)
+            let data = try ClaudeJSON.encoder().encode(file)
+            try ClaudeFileIO.writeAtomically(data, to: context.paths.antigravityFile(key: file.key))
+        } catch {
+            return .fail(1, "brim-claude agy-record: could not save account state")
+        }
+        return .ok("recorded \(file.displayLabel): \(Int(remPercent.rounded()))% remaining"
+                   + (resetsAt.map { ", resets \(ClaudeDate.format($0))" } ?? ""))
+    }
+
+    /// Prints the live multi-provider Runway & Dynamic Allocation plan.
+    static func plan(_ arguments: [String], context: ClaudeHelperContext) -> ClaudeHelperResult {
+        let parsed = options(arguments, valued: ["--task", "--exclude"], flags: ["--json"])
+        if let error = parsed.error { return .fail(1, "brim-claude plan: \(error)\n" + usage) }
+        var task: ClaudeTaskKind?
+        if let raw = parsed.values["--task"] {
+            guard let kind = ClaudeTaskKind(rawValue: raw.lowercased()) else {
+                let valid = ClaudeTaskKind.allCases.map(\.rawValue).joined(separator: ", ")
+                return .fail(1, "brim-claude plan: unknown --task \"\(raw)\" (expected: \(valid))")
+            }
+            task = kind
+        }
+        let excludes = Set((parsed.multiValues["--exclude"] ?? [])
+            .flatMap { $0.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) } }
+            .filter { !$0.isEmpty })
+        let summary = ClaudeDynamicAllocator.evaluate(context: context, exclude: excludes)
+        if parsed.values["--json"] != nil {
+            return .ok(ClaudeDynamicAllocator.formatJSON(summary, onlyTask: task))
+        }
+        if let task, let route = summary.routes[task] {
+            let who = route.accountLabel.map { " [\($0)]" } ?? ""
+            return .ok("\(route.provider) \(route.model) \(route.effort)\(who)\n\(route.command)\n\(route.reason)")
+        }
+        return .ok(ClaudeDynamicAllocator.formatText(summary))
+    }
+
     // MARK: selftest
 
     /// Parses built-in fixtures and checks the results; build.sh runs it on
@@ -1151,6 +1429,25 @@ enum ClaudeHelper {
               && ClaudeMCPStripe.nicknameProblem("acme", taken: []) == nil
               && ClaudeMCPStripe.nicknameProblem("Acme", taken: []) == .characters,
               "a repo's Stripe server is Stripe's hosted server alone, signed in with OAuth")
+
+        let catalogModels: [[String: Any]] = [
+            ["id": "claude-fable-5-2", "runtime": ["capabilities": ["compass", "refusal_fallback"]]],
+            ["id": "claude-mythos-5-2", "runtime": ["capabilities": ["compass", "per_turn_effort"]]],
+            ["id": "claude-opus-5-5", "runtime": ["capabilities": ["compass"]]]
+        ]
+        let caps = ClaudeModelCatalog.parse(models: catalogModels)
+        check(caps.uncappedMythosModel == "claude-mythos-5-2" && caps.opusModel == "claude-opus-5-5",
+              "uncapped Mythos 5.2 is detected while Fable with refusal_fallback is excluded")
+
+        let agyPayload = """
+            {"email":"dev@example.com","plan_tier":"Ultra","model":{"id":"gemini-4-carbon-high"},
+             "quota":{"gemini-weekly":{"remaining_fraction":0.80,"reset_time":"2026-11-21T14:00:00Z"},
+                      "gemini-flash-weekly":{"remaining_fraction":0.95,"reset_time":"2026-11-21T14:00:00Z"}}}
+            """
+        let agyParsed = AntigravityUsageStore.parseStatusLine(Data(agyPayload.utf8), now: now)
+        let agyState = agyParsed.map { AntigravityUsageStore.assess($0, now: now) }
+        check(agyState?.carbonRemainingPercent == 80 && agyState?.flashRemainingPercent == 95 && agyState?.isUsableForCarbon == true,
+              "Antigravity statusLine JSON decodes Carbon and Flash quota buckets separately")
 
         if failures.isEmpty { return .ok("brim-claude: ok") }
         return .fail(1, "brim-claude selftest failed:\n  " + failures.joined(separator: "\n  "))

@@ -1134,17 +1134,63 @@ enum MetricsFeatureTests {
 
         // MARK: Memory used
 
-        let used = MetricFormat.memoryUsed(totalBytes: 16 * 1024,
-                                           appBytes: 5 * 1024,
-                                           pageSize: 1024,
-                                           wiredPages: 2,
-                                           compressorPages: 1,
-                                           tagStoragePages: 1)
-        suite.expect(used == 9 * 1024, "memory used includes app, wired, compressed and tagged storage")
-        suite.expect(MetricFormat.memoryUsed(totalBytes: 16, appBytes: 20,
-                                       pageSize: 1, wiredPages: 0,
-                                       compressorPages: 0, tagStoragePages: 0) == 16,
-               "memory used clamps impossible used memory")
+        let parts = MetricFormat.memoryUsedParts(totalBytes: 16 * 1024,
+                                                 appBytes: 5 * 1024,
+                                                 pageSize: 1024,
+                                                 wiredPages: 2,
+                                                 compressorPages: 1,
+                                                 tagHoldingPages: 1)
+        suite.expect(parts == MemoryUsedParts(app: 5 * 1024, wired: 2 * 1024, compressor: 1024, tagStorage: 1024),
+                     "memory used parts are app, wired, compressed and tag-holding storage")
+        suite.expect(parts?.used(total: 16 * 1024) == 9 * 1024, "memory used is the sum of its parts")
+        suite.expect(MetricFormat.memoryUsedParts(totalBytes: 16, appBytes: 20, pageSize: 1, wiredPages: 0,
+                                                  compressorPages: 0, tagHoldingPages: 0)?.used(total: 16) == 16,
+                     "memory used clamps impossible used memory")
+        suite.expect(MetricFormat.memoryUsedParts(totalBytes: 16, appBytes: 1, pageSize: 0, wiredPages: 0,
+                                                  compressorPages: 0, tagHoldingPages: 0) == nil,
+                     "memory used parts need a page size")
+        suite.expect(MetricFormat.memoryUsedParts(totalBytes: 16, appBytes: 1, pageSize: 2, wiredPages: .max,
+                                                  compressorPages: 0, tagHoldingPages: 0) == nil,
+                     "memory used parts reject an overflowing page count")
+        suite.expect(MemoryUsedParts(app: .max, wired: 1, compressor: 0, tagStorage: 0).used(total: 16) == 16,
+                     "memory used clamps an overflowing sum")
+
+        // T-57, a real reading from a 128 GB M5 (16 KiB pages): 262,144
+        // tag-storage pages, of which only 36,735 hold tags. 213,396 hold
+        // regular data (already in the anonymous/file-backed counts), 10 are
+        // wired and 11,511 are free. Adding the whole region counted about
+        // 3.3 GB twice; only the tag-holding pages belong in used.
+        var m5 = brim_vm_statistics64_rev3_t()
+        m5.wire_count = 643_989
+        m5.purgeable_count = 137_521
+        m5.compressor_page_count = 178_717
+        m5.internal_page_count = 4_632_241
+        m5.external_page_count = 1_576_089
+        m5.total_tag_storage_pages = 262_144
+        m5.nontag_pageable_tag_storage_pages = 213_396
+        m5.nontag_wired_tag_storage_pages = 10
+        m5.free_tag_storage_pages = 11_511
+        m5.tag_storing_tag_storage_pages = 36_735
+        let m5Snapshot = VMStatisticsDecoder.decode(m5, returnedCount: VMStatisticsDecoder.rev3Count)
+        suite.expect(m5Snapshot?.tagHoldingPages == 36_735,
+                     "VM statistics counts only the tag-storage pages that hold tags")
+        let m5Page: UInt64 = 16_384
+        let m5Total: UInt64 = 137_438_953_472
+        if let m5Snapshot,
+           let m5Parts = MetricFormat.memoryUsedParts(
+               totalBytes: m5Total,
+               appBytes: MetricFormat.appMemory(totalBytes: m5Total, pageSize: m5Page,
+                                                internalPages: m5Snapshot.internalPages,
+                                                purgeablePages: m5Snapshot.purgeablePages),
+               pageSize: m5Page, wiredPages: m5Snapshot.wiredPages,
+               compressorPages: m5Snapshot.compressorPages, tagHoldingPages: m5Snapshot.tagHoldingPages) {
+            let pages: UInt64 = (4_632_241 - 137_521) + 643_989 + 178_717 + 36_735
+            suite.expect(m5Parts.used(total: m5Total) == pages * m5Page,
+                         "M5 reading: used is app + wired + compressed + tag-holding pages")
+            suite.expect(m5Parts.tagStorage == 36_735 * m5Page, "M5 reading: tag part is the tag-holding pages")
+        } else {
+            suite.expect(false, "M5 reading decodes into memory used parts")
+        }
 
         var vmStats = brim_vm_statistics64_rev3_t()
         vmStats.wire_count = 2
@@ -1152,7 +1198,8 @@ enum MetricsFeatureTests {
         vmStats.compressor_page_count = 4
         vmStats.external_page_count = 5
         vmStats.internal_page_count = 6
-        vmStats.total_tag_storage_pages = 7
+        vmStats.total_tag_storage_pages = 9
+        vmStats.tag_storing_tag_storage_pages = 7
         suite.expect(VMStatisticsDecoder.decode(vmStats,
                                           returnedCount: VMStatisticsDecoder.rev1Count - 1) == nil,
                "VM statistics rejects a truncated legacy payload")
@@ -1163,13 +1210,13 @@ enum MetricsFeatureTests {
                                         compressorPages: 4,
                                         externalPages: 5,
                                         internalPages: 6,
-                                        tagStoragePages: 0),
+                                        tagHoldingPages: 0),
                "VM statistics decodes the typed legacy prefix")
         suite.expect(VMStatisticsDecoder.decode(vmStats,
-                                          returnedCount: VMStatisticsDecoder.rev2Count)?.tagStoragePages == 0,
+                                          returnedCount: VMStatisticsDecoder.rev2Count)?.tagHoldingPages == 0,
                "VM statistics does not read tagged storage from a rev2 payload")
         suite.expect(VMStatisticsDecoder.decode(vmStats,
-                                          returnedCount: VMStatisticsDecoder.rev3Count)?.tagStoragePages == 7,
+                                          returnedCount: VMStatisticsDecoder.rev3Count)?.tagHoldingPages == 7,
                "VM statistics reads tagged storage from a rev3 payload")
         suite.expect(VMStatisticsDecoder.validatedTagStoragePages(2, totalBytes: 16, pageSize: 4) == 2,
                "VM statistics accepts plausible tagged storage")

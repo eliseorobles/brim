@@ -222,6 +222,7 @@ final class ClaudeAccountsService: ObservableObject {
         // Requests left while Brim was not running.
         for id in ClaudeRefreshRequests.consume(paths) { queueCheck(id, force: false) }
         ClaudeReviewersModel.shared.start()
+        ClaudeAllocatorModel.shared.start()
         update()
         primed = true
         if accounts.count > 1 { Notifier.requestPermission() }
@@ -240,6 +241,7 @@ final class ClaudeAccountsService: ObservableObject {
         syncWatcher?.stop()
         syncWatcher = nil
         ClaudeReviewersModel.shared.stop()
+        ClaudeAllocatorModel.shared.stop()
         heldOpen = [:]
         held = []
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
@@ -278,6 +280,7 @@ final class ClaudeAccountsService: ObservableObject {
         // Whether a held conversation now waits at its usage limit shows in
         // its transcript, which nothing watches: read it when the menu opens.
         if !heldOpen.isEmpty { describeHeld() }
+        ClaudeAllocatorModel.shared.refresh()
         for account in checkedAccounts { queueCheck(account.id, force: false) }
         pump()
     }
@@ -648,6 +651,20 @@ final class ClaudeAccountsService: ObservableObject {
     /// The bundled helper and zsh file of this copy of Brim.
     var bundledHelper: String { Bundle.main.bundlePath + "/Contents/Helpers/brim-claude" }
     var bundledShellScript: Data? { ClaudeFileIO.read(Bundle.main.bundlePath + "/Contents/Resources/brim-claude.zsh") }
+    var bundledOrchestrationTemplates: ClaudeOrchestrationInstall.Templates {
+        let resources = Bundle.main.bundlePath + "/Contents/Resources"
+        var wsFiles: [String: Data] = [:]
+        for name in ClaudeOrchestrationInstall.workstationFileNames {
+            if let data = ClaudeFileIO.read(resources + "/workstation/" + name) {
+                wsFiles[name] = data
+            }
+        }
+        return ClaudeOrchestrationInstall.Templates(
+            poolScript: ClaudeFileIO.read(resources + "/claude-pool"),
+            workstationScript: ClaudeFileIO.read(resources + "/brim-5090"),
+            workstationFiles: wsFiles
+        )
+    }
 
     /// The helper path the status line runs: the shell integration's link to
     /// this copy of Brim when it is in place, else the bundled helper.
@@ -1126,6 +1143,22 @@ final class ClaudeAccountsService: ObservableObject {
 
     func undoStatusLinePlan() -> [String] { ClaudeStatusLineInstall.undoPlan(paths: paths) }
     func undoStatusLine() -> ClaudeInstallReport { ClaudeStatusLineInstall.undo(paths: paths) }
+
+    func orchestrationStatus() -> ClaudeOrchestrationInstall.Status {
+        ClaudeOrchestrationInstall.status(home: home, helper: statusLineHelper, templates: bundledOrchestrationTemplates)
+    }
+
+    func planOrchestration() -> (lines: [String], problems: [String]) {
+        ClaudeOrchestrationInstall.plan(home: home, helper: statusLineHelper, templates: bundledOrchestrationTemplates)
+    }
+
+    func installOrchestration() -> ClaudeInstallReport {
+        ClaudeOrchestrationInstall.install(home: home, helper: statusLineHelper,
+                                           templates: bundledOrchestrationTemplates, paths: paths)
+    }
+
+    func undoOrchestrationPlan() -> [String] { ClaudeOrchestrationInstall.undoPlan(paths: paths) }
+    func undoOrchestration() -> ClaudeInstallReport { ClaudeOrchestrationInstall.undo(paths: paths) }
 
     /// What Brim installed and can undo.
     func installRecord() -> ClaudeInstallRecord { ClaudeInstallRecord.load(paths) }

@@ -15,6 +15,8 @@ import Foundation
 enum AppFeature: String, CaseIterable {
     // Clipboard
     case clipboardHistory, pastePlain
+    // Sound: Brim's Sound module (Modules/Sound)
+    case sound
     // Energy
     case keepAwake
     // Tools
@@ -28,7 +30,7 @@ enum AppFeature: String, CaseIterable {
 
 /// Hub sections, in display order.
 enum FeatureGroup: String, CaseIterable {
-    case clipboardFiles, energyDisplay, tools, dynamicIsland, monitor
+    case clipboardFiles, sound, energyDisplay, tools, dynamicIsland, monitor
 }
 
 /// System permissions surfaced by the hub's transparency portal.
@@ -55,6 +57,8 @@ extension AppFeature {
         switch self {
         case .clipboardHistory, .pastePlain:
             return .clipboardFiles
+        case .sound:
+            return .sound
         case .keepAwake:
             return .energyDisplay
         case .cleaner, .uninstaller, .homebrew, .appUpdates, .killProcess, .portManager:
@@ -71,6 +75,7 @@ extension AppFeature {
         switch self {
         case .clipboardHistory: return "doc.on.clipboard"
         case .pastePlain: return "doc.plaintext"
+        case .sound: return "speaker.wave.2.fill"
         case .keepAwake: return "moon.zzz.fill"
         case .cleaner: return "sparkles"
         case .uninstaller: return "trash"
@@ -115,7 +120,7 @@ extension AppFeature {
         case .notch: return [DefaultsKey.notchEnabled]
         case .clipboardHistory: return [DefaultsKey.clipboardHistoryEnabled]
         case .pastePlain: return [DefaultsKey.pastePlainEnabled]
-        case .keepAwake, .cleaner, .uninstaller, .homebrew, .appUpdates, .killProcess, .portManager,
+        case .sound, .keepAwake, .cleaner, .uninstaller, .homebrew, .appUpdates, .killProcess, .portManager,
              .monitorCPU, .monitorGPU, .monitorMemory, .monitorNetwork, .monitorDisk, .monitorPower,
              .connectedDevices, .fanControl:
             return []
@@ -149,7 +154,9 @@ extension AppFeature {
         case .homebrew: return [.appManagement]
         case .appUpdates: return [.notifications, .appManagement]
         case .monitorCPU, .monitorMemory, .monitorDisk, .monitorPower: return [.notifications]
-        case .clipboardHistory, .monitorGPU, .monitorNetwork, .connectedDevices, .fanControl, .killProcess,
+        // Sound reads and sets device properties and captures no audio, so
+        // it needs no microphone permission.
+        case .clipboardHistory, .sound, .monitorGPU, .monitorNetwork, .connectedDevices, .fanControl, .killProcess,
              .portManager:
             return []
         }
@@ -187,6 +194,11 @@ extension AppFeature {
              .notch, .notchAgents,
              .monitorCPU, .monitorGPU, .monitorMemory, .monitorNetwork, .monitorDisk, .monitorPower,
              .connectedDevices:
+            return true
+        // Sound is the one feature added after the fork that installs itself:
+        // Brim's only user asked for it (2026-11-18), no build has been
+        // published for anyone to update from, and it needs no permission.
+        case .sound:
             return true
         case .killProcess, .portManager, .fanControl:
             return false

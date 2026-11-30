@@ -220,6 +220,9 @@ struct ClaudeAccountsStrings {
     let reviewerOff: String
     let reviewerOffSinceFormat: String
     let reviewerOffSinceNoteFormat: String
+    let allocatorTitle: String
+    let orchestratorTitle: String
+    let orchestratorHelp: String
 
     /// "2 open here keep their current servers until restarted."
     func mcpOpenHere(_ count: Int) -> String { count == 1 ? mcpOpenHereOne : String(format: mcpOpenHereFormat, count) }
@@ -509,7 +512,10 @@ extension ClaudeAccountsStrings {
         reviewerSwitchOnHelp: "Switch on: it takes turns again.",
         reviewerOff: "Off",
         reviewerOffSinceFormat: "Off since %@",
-        reviewerOffSinceNoteFormat: "Off since %@: %@")
+        reviewerOffSinceNoteFormat: "Off since %@: %@",
+        allocatorTitle: "Dynamic allocator",
+        orchestratorTitle: "Multi-agent pool & Antigravity",
+        orchestratorHelp: "Installs claude-pool, brim-5090, Antigravity's stacked statusLine quota feed, and /teamwork allocator rules.")
 }
 
 extension FeatureStrings {

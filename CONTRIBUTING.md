@@ -56,11 +56,12 @@ and the copyright.
 - `Sources/Brim/Modules/ClaudeAccounts` Claude Code accounts. Its top level is
   Foundation-only and is also compiled into the `brim-claude` helper
   (`Sources/BrimClaude`); `App/` holds the app's side.
-- `Sources/Brim/Modules/Memory` the Memory module.
+- `Sources/Brim/Modules/Memory` the Memory module; `Sound` the Sound module.
 - `Sources/FanControlHelper` the privileged fan helper; `Sources/VMStatisticsCompat`
   a C shim for `host_statistics64`.
 - `Resources` Info.plist, entitlements, the fan helper's launchd plist, the zsh
-  integration (`claude.zsh`) and `Brand/`, Brim's artwork
+  integration (`claude.zsh`), headless pool & GPU workstation helpers
+  (`claude-pool`, `brim-5090`, `workstation/`) and `Brand/`, Brim's artwork
   (`swift Tools/MakeBrimBrand.swift` regenerates it).
 - `Tests` the test runner.
 - `docs` the privacy, permissions and troubleshooting notes, and the project

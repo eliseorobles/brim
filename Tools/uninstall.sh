@@ -129,6 +129,13 @@ if [[ -f "$claude_state/installs.json" ]]; then
         claude_left+=("the file $(claude_value shell.script)")
         [[ "$(claude_value shell.linkCreated)" == true ]] && claude_left+=("the link $(claude_value shell.link)")
     fi
+    if orch_agy="$(claude_value orchestration.agySettings)"; then
+        claude_left+=("the \"statusLine\" entry Brim added to $orch_agy")
+        claude_left+=("the Brim allocator block in $(claude_value orchestration.agentsFile)")
+        claude_left+=("the script $(claude_value orchestration.poolScript)")
+        claude_left+=("the script $(claude_value orchestration.workstationScript)")
+        claude_left+=("the folder $(claude_value orchestration.workstationDir)")
+    fi
 fi
 # Copies of conversations Brim held out of view while the conversation was
 # open on another account (ClaudeSync's check-out, T-40), in

@@ -71,6 +71,8 @@ final class MemoryService: ObservableObject {
     @Published private(set) var busy: Set<String> = []
     /// "Biggest now": what holds the memory.
     @Published private(set) var holders: [MemoryHolder] = []
+    /// "All memory": every byte of "used", by app, session and system part.
+    @Published private(set) var breakdown: [MemoryBreakdownRow] = []
     /// Other users' processes whose memory could not be measured.
     @Published private(set) var notMeasuredSystem = 0
     /// A memory-tight episode is open: the automatic tier may act.
@@ -461,16 +463,28 @@ final class MemoryService: ObservableObject {
             let notMeasured = records.filter { $0.restricted && $0.memory == .unknown }.count
             let names = Dictionary(records.filter { slowClients.contains($0.pid) }.map { ($0.pid, $0.executableName) },
                                    uniquingKeysWith: { first, _ in first })
+            // Each own process's responsible process, read once for both
+            // the idle apps and "All memory".
+            var owners: [pid_t: pid_t] = [:]
+            for record in records where record.uid == context.uid && !record.restricted {
+                owners[record.pid] = ResponsibleProcess.owner(of: record.pid)
+            }
+            let owner: (pid_t) -> pid_t = { owners[$0] ?? $0 }
             // Each regular app's footprint: the app plus what it is responsible for.
-            let apps = Self.apps(regularApps, records: records, context: context)
+            let apps = Self.apps(regularApps, records: records, context: context, owner: owner)
             let measurement = MemorySystemReads.measurement()
+            let breakdown = MemoryBreakdown.rows(records: records,
+                                                 apps: regularApps.map { MemoryBreakdown.App(pid: $0.pid, name: $0.name) },
+                                                 uid: context.uid, owner: owner,
+                                                 parts: measurement?.parts, used: measurement?.used)
             let cost = MemoryScanCost(at: Date(), duration: ProcessInfo.processInfo.systemUptime - began, records: records,
                                       ownUID: context.uid, socketTables: socketTargets.count, launchctlRan: launchctlRan,
                                       logChildCPU: logChild.flatMap { ProcessTable.record(pid: $0)?.cpuTime })
             Self.logger.info("\(cost.logLine(trigger: String(describing: trigger)), privacy: .public)")
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    MemoryService.shared.scanFinished(result, apps: apps, holders: holders, history: history,
+                    MemoryService.shared.scanFinished(result, apps: apps, holders: holders, breakdown: breakdown,
+                                                      history: history,
                                                       notMeasured: notMeasured, slowClientNames: names,
                                                       measurement: measurement, cost: cost, trigger: trigger,
                                                       generation: generation,
@@ -481,19 +495,20 @@ final class MemoryService: ObservableObject {
     }
 
     nonisolated private static func apps(_ regularApps: [(pid: pid_t, bundleID: String?, name: String, url: URL?, active: Bool)],
-                                         records: [ProcessRecord], context: MemoryContext) -> [MemoryApp] {
+                                         records: [ProcessRecord], context: MemoryContext,
+                                         owner: (pid_t) -> pid_t) -> [MemoryApp] {
         let appPIDs = Set(regularApps.map(\.pid))
         var footprints: [pid_t: UInt64] = [:]
         var startTimes: [pid_t: UInt64] = [:]
         var audioApps = Set<pid_t>()
         var assertionApps = Set<pid_t>()
         for record in records where record.uid == context.uid && !record.restricted {
-            let owner = appPIDs.contains(record.pid) ? record.pid : ResponsibleProcess.owner(of: record.pid)
-            guard appPIDs.contains(owner) else { continue }
-            footprints[owner, default: 0] += record.footprint ?? 0
-            if record.pid == owner { startTimes[owner] = record.startedAt }
-            if context.audioActive.contains(record.pid) { audioApps.insert(owner) }
-            if context.powerAssertions.contains(record.pid) { assertionApps.insert(owner) }
+            let app = appPIDs.contains(record.pid) ? record.pid : owner(record.pid)
+            guard appPIDs.contains(app) else { continue }
+            footprints[app, default: 0] += record.footprint ?? 0
+            if record.pid == app { startTimes[app] = record.startedAt }
+            if context.audioActive.contains(record.pid) { audioApps.insert(app) }
+            if context.powerAssertions.contains(record.pid) { assertionApps.insert(app) }
         }
         return regularApps.map { app in
             MemoryApp(pid: app.pid, startedAt: startTimes[app.pid], bundleID: app.bundleID, name: app.name,
@@ -504,6 +519,7 @@ final class MemoryService: ObservableObject {
     }
 
     private func scanFinished(_ result: MemoryScanResult, apps scanned: [MemoryApp], holders ranked: [MemoryHolder],
+                              breakdown parts: [MemoryBreakdownRow],
                               history recorded: MemoryHolderHistory, notMeasured: Int,
                               slowClientNames: [pid_t: String], measurement: MemoryMeasurement?, cost: MemoryScanCost,
                               trigger: MemoryScanTrigger, generation: Int, previousExits: Set<pid_t>) {
@@ -530,6 +546,7 @@ final class MemoryService: ObservableObject {
         findings = result.findings
         testRunActive = result.testRunActive
         holders = ranked
+        breakdown = parts
         history = recorded
         notMeasuredSystem = notMeasured
         lastScan = cost

@@ -81,6 +81,7 @@ struct MenuPanelView: View {
     @AppStorage(DefaultsKey.panelShowControls) private var showControls = true
     @AppStorage(DefaultsKey.panelShowClaude) private var showClaude = true
     @AppStorage(DefaultsKey.panelShowMemory) private var showMemory = true
+    @AppStorage(DefaultsKey.panelShowSound) private var showSound = true
     @AppStorage(DefaultsKey.panelSectionOrder) private var sectionOrderRaw = ""
     @State private var navigableContentHeight: CGFloat = 0
     @State private var metricContentHeight: CGFloat = 0
@@ -281,6 +282,7 @@ struct MenuPanelView: View {
         case .fanControl: return 220
         case .utilities: return 500
         case .controls: return 120
+        case .sound: return 360
         case .memory: return 420
         case .claude: return 330
         }
@@ -322,6 +324,7 @@ struct MenuPanelView: View {
             }
         case .utilities: UtilitiesSection(collapsible: collapsible)
         case .controls: QuickControlsSection(collapsible: collapsible)
+        case .sound: if showSound { SoundPanelSection(collapsible: collapsible) }
         case .memory: if showMemory { MemoryPanelSection(collapsible: collapsible) }
         case .claude: if showClaude { ClaudeAccountsPanelSection(collapsible: collapsible) }
         }
@@ -331,7 +334,7 @@ struct MenuPanelView: View {
     /// what keeps the tabs refreshing when Settings flips one of them.
     private func isSectionVisible(_ id: PanelSectionID) -> Bool {
         _ = (showKeepAwake, showSystem, showNetwork,
-             showDisk, showPower, showFanControl, showUtilities, showControls, showClaude, showMemory)
+             showDisk, showPower, showFanControl, showUtilities, showControls, showClaude, showMemory, showSound)
         return PanelLayout.isVisibleInPanel(id)
     }
 

@@ -345,6 +345,7 @@ struct FeatureHubSettings: View {
     private func groupTitle(_ group: FeatureGroup) -> String {
         switch group {
         case .clipboardFiles: return hub.groupClipboardFiles
+        case .sound: return FeatureStrings.sound(l10n.language).title
         case .energyDisplay: return hub.groupEnergyDisplay
         case .tools: return hub.groupTools
         case .dynamicIsland: return FeatureStrings.notch(l10n.language).title
@@ -489,6 +490,7 @@ private extension FeatureGroup {
     var symbolName: String {
         switch self {
         case .clipboardFiles: return "doc.on.clipboard"
+        case .sound: return AppFeature.sound.symbolName
         case .energyDisplay: return "bolt.fill"
         case .tools: return "wrench.and.screwdriver.fill"
         case .dynamicIsland: return AppFeature.notch.symbolName
@@ -975,6 +977,7 @@ extension AppFeature {
         switch self {
         case .clipboardHistory: return FeatureStrings.clipboard(language).title
         case .pastePlain: return s.pastePlainName
+        case .sound: return FeatureStrings.sound(language).title
         case .keepAwake: return s.keepAwakeTitle
         case .notchAgents: return FeatureStrings.notchAgents(language).title
         case .notch: return FeatureStrings.notch(language).title
@@ -999,6 +1002,7 @@ extension AppFeature {
         switch self {
         case .clipboardHistory: return hub.descClipboardHistory
         case .pastePlain: return hub.descPastePlain
+        case .sound: return FeatureStrings.sound(L10n.shared.language).hubDescription
         case .keepAwake: return hub.descKeepAwake
         case .notchAgents: return FeatureStrings.notchAgents(L10n.shared.language).hubDescription
         case .notch: return FeatureStrings.notch(L10n.shared.language).description

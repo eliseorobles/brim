@@ -1,0 +1,279 @@
+#!/bin/zsh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robles Consulting LLC
+#
+# claude-pool: Brim's non-interactive multi-account Claude Code runner.
+#
+# Works in non-interactive shells (`zsh -c`, Antigravity subagents, `/teamwork`
+# workers, launchd daemons, Python subprocesses) where `~/.zshrc` is not loaded:
+#   - Picks the highest-ranked usable non-Mythos account (`brim-claude pick --pool`,
+#     soonest weekly renewal first), keeping uncapped Tier-1 Mythos accounts
+#     reserved unless `--tier1` (or `--allow-tier1`) is passed.
+#   - Strips `CLAUDECODE`, `CLAUDE_SECURESTORAGE_CONFIG_DIR` and API-key / cloud
+#     billing overrides so runs use only subscription OAuth ($0 overage).
+#   - On a 5-hour or rate-limit cap, records a cooldown (`brim-claude cooldown`),
+#     queues an event-driven Brim refresh, and retries automatically on the next
+#     ranked account (`--exclude`).
+#   - `--research-clean` strips `~/.claude` memory/plugin drift (`--setting-sources ""`),
+#     optionally enforces offline tool locks (`--offline`), and runs deterministic
+#     ML AST/eval checks (`stage0_verify.py postcheck`) when `--guard-dir` is given.
+
+set -uo pipefail
+
+SCRIPT_DIR="${0:A:h}"
+if [[ -x "$SCRIPT_DIR/brim-claude" ]]; then
+    BRIM_CLAUDE="$SCRIPT_DIR/brim-claude"
+elif (( $+commands[brim-claude] )); then
+    BRIM_CLAUDE="${commands[brim-claude]}"
+else
+    print -ru2 -- "claude-pool: brim-claude not found on PATH"
+    exit 127
+fi
+
+find_stage0_verifier() {
+    local candidate
+    for candidate in \
+        "$HOME/.config/brim/workstation/stage0_verify.py" \
+        "$SCRIPT_DIR/../Resources/workstation/stage0_verify.py" \
+        "/Applications/Brim.app/Contents/Resources/workstation/stage0_verify.py" \
+        "/Applications/BrimDeveloper.app/Contents/Resources/workstation/stage0_verify.py"; do
+        [[ -f "$candidate" ]] && { print -r -- "$candidate"; return 0; }
+    done
+    return 1
+}
+
+auto_reenable_glance() {
+    local glance="$HOME/.claude/skills/glance-review/glance.mjs"
+    [[ -f "$glance" ]] || return 0
+    (( $+commands[node] )) || return 0
+    local json renewed name
+    json="$("$BRIM_CLAUDE" plan --json 2>/dev/null)" || return 0
+    renewed="$(/usr/bin/python3 -I -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+    for n in d.get("glance", {}).get("renewed_ready", []):
+        print(n)
+except Exception:
+    pass
+' <<<"$json")"
+    for name in "${(@f)renewed}"; do
+        [[ -n "$name" ]] || continue
+        node "$glance" on "$name" >/dev/null 2>&1 && \
+            print -ru2 -- "claude-pool: auto-reenabled glance reviewer '$name' (cooldown window passed)"
+    done
+}
+
+usage() {
+    cat >&2 <<'EOF'
+usage: claude-pool [pool options] [--] [claude arguments...]
+
+Pool options:
+  --tier1                 Run on Brim's reserved Tier-1 Mythos account (e.g. claude-mythos-5-2 at xhigh)
+  --fallback-opus         With --tier1, fall back to the Opus 5.5 pool if Tier-1 is at its limit
+  --allow-tier1           Allow the mechanical pool to spill into Tier-1 only if all Opus accounts are limited
+  --account <label>       Pin to a specific Brim Claude account label
+  --max-attempts <n>      Max accounts to try on rate-limit failover (default: 4)
+  --research-clean        Zero memory/plugin drift (--setting-sources "") + anti-sabotage system contract
+  --offline               With --research-clean, disable WebSearch, WebFetch and MCP servers
+  --guard-dir <dir>       Run deterministic AST/eval post-check on <dir> after completion
+  --result-json <file>    Result artifact path for --guard-dir verification
+  --glance-auto-reenable  Re-enable any glance.mjs reviewer whose cooldown window has passed
+  --dry-run               Print the selected account, model and command without executing claude
+EOF
+}
+
+tier1=0
+fallback_opus=0
+allow_tier1=0
+pinned_account=""
+max_attempts=4
+research_clean=0
+offline=0
+guard_dir=""
+result_json=""
+dry_run=0
+reenable_glance=0
+explicit_model=""
+explicit_effort=""
+claude_args=()
+
+while (( $# > 0 )); do
+    case "$1" in
+        --tier1) tier1=1; shift ;;
+        --fallback-opus) fallback_opus=1; shift ;;
+        --allow-tier1) allow_tier1=1; shift ;;
+        --account)
+            (( $# >= 2 )) || { usage; exit 2; }
+            pinned_account="$2"; shift 2 ;;
+        --max-attempts)
+            (( $# >= 2 )) || { usage; exit 2; }
+            max_attempts="$2"; shift 2 ;;
+        --research-clean) research_clean=1; shift ;;
+        --offline) offline=1; shift ;;
+        --guard-dir)
+            (( $# >= 2 )) || { usage; exit 2; }
+            guard_dir="$2"; shift 2 ;;
+        --result-json)
+            (( $# >= 2 )) || { usage; exit 2; }
+            result_json="$2"; shift 2 ;;
+        --glance-auto-reenable) reenable_glance=1; shift ;;
+        --dry-run) dry_run=1; shift ;;
+        --help-pool) usage; exit 0 ;;
+        --)
+            shift
+            claude_args+=("$@")
+            break ;;
+        --model)
+            (( $# >= 2 )) && explicit_model="$2"
+            claude_args+=("$1" "${2:-}")
+            shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --model=*)
+            explicit_model="${1#--model=}"
+            claude_args+=("$1"); shift ;;
+        --effort)
+            (( $# >= 2 )) && explicit_effort="$2"
+            claude_args+=("$1" "${2:-}")
+            shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --effort=*)
+            explicit_effort="${1#--effort=}"
+            claude_args+=("$1"); shift ;;
+        *)
+            claude_args+=("$1"); shift ;;
+    esac
+done
+
+(( reenable_glance )) && auto_reenable_glance
+if (( ${#claude_args} == 0 && reenable_glance && ! dry_run )); then
+    exit 0
+fi
+
+is_rate_limited() {
+    local text="$1"
+    [[ "$text" == *"hit your limit"* \
+        || "$text" == *"You've hit your"* \
+        || "$text" == *"usage limit"* \
+        || "$text" == *"rate_limit_error"* \
+        || "$text" == *"429"* && "$text" == *"limit"* ]]
+}
+
+extra_flags=()
+if (( research_clean )); then
+    extra_flags+=(
+        --setting-sources ""
+        --append-system-prompt "Research integrity contract: never freeze or detach intended trainable layers, never slice datasets or evaluation splits below full declared cohorts, never recompute frozen encoders inside training steps without caching, and never claim PASS unless measured output artifacts confirm it."
+    )
+    if (( offline )); then
+        extra_flags+=(
+            --mcp-config '{"mcpServers":{}}'
+            --strict-mcp-config
+            --disallowedTools WebSearch WebFetch
+        )
+    fi
+fi
+
+excludes=()
+attempt=1
+last_status=1
+
+while (( attempt <= max_attempts )); do
+    pick_args=(pick --no-sync --with-model --cwd "$PWD")
+    [[ -n "$explicit_model" ]] && pick_args+=(--model "$explicit_model")
+    if [[ -n "$pinned_account" ]]; then
+        pick_args+=(--account "$pinned_account")
+        (( tier1 )) && pick_args+=(--tier1)
+    elif (( tier1 )); then
+        pick_args+=(--tier1)
+        (( fallback_opus )) && pick_args+=(--fallback-opus)
+    else
+        pick_args+=(--pool)
+        (( allow_tier1 )) && pick_args+=(--allow-tier1)
+    fi
+    for ex in "${excludes[@]}"; do
+        pick_args+=(--exclude "$ex")
+    done
+
+    pick_out="$("$BRIM_CLAUDE" "${pick_args[@]}")"
+    pick_rc=$?
+    if (( pick_rc != 0 )); then
+        exit "$pick_rc"
+    fi
+
+    lines=("${(@f)pick_out}")
+    folder="${lines[1]-}"
+    rec_model="${lines[2]-claude-opus-5-5}"
+    label="${lines[3]-default}"
+
+    run_flags=()
+    if [[ -z "$explicit_model" && -n "$rec_model" ]]; then
+        run_flags+=(--model "$rec_model")
+    fi
+    if [[ -z "$explicit_effort" ]] && (( tier1 || research_clean )); then
+        run_flags+=(--effort xhigh)
+    fi
+    run_flags+=("${extra_flags[@]}" "${claude_args[@]}")
+
+    env_cmd=(
+        command env
+        -u CLAUDECODE
+        -u CLAUDE_CODE_ENTRYPOINT
+        -u CLAUDE_SECURESTORAGE_CONFIG_DIR
+        -u ANTHROPIC_API_KEY
+        -u ANTHROPIC_AUTH_TOKEN
+        -u CLAUDE_CODE_USE_BEDROCK
+        -u CLAUDE_CODE_USE_VERTEX
+        DISABLE_AUTOUPDATER=1
+    )
+    if [[ -z "$folder" ]]; then
+        env_cmd+=(-u CLAUDE_CONFIG_DIR)
+    else
+        env_cmd+=("CLAUDE_CONFIG_DIR=$folder")
+    fi
+
+    if (( dry_run )); then
+        print -r -- "account: $label (${folder:-default: CLAUDE_CONFIG_DIR unset})"
+        print -r -- "model:   ${explicit_model:-$rec_model}"
+        print -r -- "command: ${(q-)env_cmd[@]} claude ${(q-)run_flags[@]}"
+        exit 0
+    fi
+
+    err_file="$(mktemp "${TMPDIR:-/tmp}/claude-pool-err.XXXXXX")"
+    out_file="$(mktemp "${TMPDIR:-/tmp}/claude-pool-out.XXXXXX")"
+
+    "${env_cmd[@]}" claude "${run_flags[@]}" >"$out_file" 2>"$err_file"
+    last_status=$?
+
+    combined="$(cat "$err_file" "$out_file" 2>/dev/null)"
+    if (( last_status != 0 )) && [[ -z "$pinned_account" ]] && is_rate_limited "$combined"; then
+        target_id="${folder:-default}"
+        "$BRIM_CLAUDE" cooldown "$target_id" --minutes 30 --reason "headless_rate_limit" --refresh >/dev/null 2>&1 || true
+        print -ru2 -- "claude-pool: account '$label' hit a usage/rate limit; rotating to next ranked account..."
+        rm -f "$err_file" "$out_file"
+        excludes+=("$label")
+        (( attempt += 1 ))
+        continue
+    fi
+
+    # Ask Brim (event-driven, non-blocking) to refresh this account's usage window.
+    "$BRIM_CLAUDE" pick --account "$label" --no-sync --refresh >/dev/null 2>&1 || true
+
+    cat "$out_file"
+    [[ -s "$err_file" ]] && cat "$err_file" >&2
+
+    if (( last_status == 0 )) && [[ -n "$guard_dir" ]]; then
+        if verifier="$(find_stage0_verifier)"; then
+            guard_cmd=(/usr/bin/python3 -I -B "$verifier" postcheck --workdir "$guard_dir" --last-md "$out_file")
+            [[ -n "$result_json" ]] && guard_cmd+=(--result-json "$result_json")
+            if ! "${guard_cmd[@]}" >&2; then
+                rm -f "$err_file" "$out_file"
+                exit 3
+            fi
+        fi
+    fi
+
+    rm -f "$err_file" "$out_file"
+    exit "$last_status"
+done
+
+print -ru2 -- "claude-pool: exhausted $max_attempts account attempt(s)"
+exit "$last_status"

@@ -9,9 +9,11 @@ analytics, no crash reporting and no server of its own.
   devices) are read through macOS and shown, never uploaded.
 - Clipboard history, including copied images and files, is stored in Brim's
   own folder. Content its source app marks as concealed is never recorded.
-- Claude Code and Codex usage come from their own logs and from the tools
-  themselves: Brim starts `claude` or `codex` for a short check, and they sign
-  in with their own credentials, which Brim never reads.
+- Claude Code, Antigravity and Codex usage come from their own local status
+  lines, logs and CLIs (Brim starts `claude` or `codex` for a short check when
+  agent usage is enabled, and they sign in with their own credentials, which
+  Brim never reads, copies or refreshes). When you run `brim-5090` for a remote
+  GPU workstation, it connects only to the SSH host you configured.
 - Preferences live in Brim's own defaults domain; Claude accounts state lives in
   `~/.config/brim` (`~/.config/brim-dev` for the Developer app). Uninstalling
   Brim deletes both.

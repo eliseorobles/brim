@@ -330,9 +330,12 @@ brim_add_claude_helper() {
         Sources/Brim/Modules/ClaudeAccounts/*.swift Sources/BrimClaude/main.swift \
         -o "build/$BRIM_CLAUDE_HELPER" || return 1
     "build/$BRIM_CLAUDE_HELPER" --selftest || return 1
-    mkdir -p "$bundle/Contents/Helpers" "$bundle/Contents/Resources"
+    mkdir -p "$bundle/Contents/Helpers" "$bundle/Contents/Resources" "$bundle/Contents/Resources/workstation"
     cp "build/$BRIM_CLAUDE_HELPER" "$bundle/Contents/Helpers/$BRIM_CLAUDE_HELPER"
     cp "$BRIM_CLAUDE_SHELL" "$bundle/Contents/Resources/$BRIM_CLAUDE_HELPER.zsh"
+    cp "Resources/claude-pool" "$bundle/Contents/Resources/claude-pool"
+    cp "Resources/brim-5090" "$bundle/Contents/Resources/brim-5090"
+    cp Resources/workstation/* "$bundle/Contents/Resources/workstation/"
 }
 
 write_swift_output_file_map() {
@@ -450,8 +453,11 @@ if (( TEST )); then
         Sources/Brim/Modules/Memory/MemoryRules.swift
         Sources/Brim/Modules/Memory/MemoryClassifier.swift
         Sources/Brim/Modules/Memory/MemoryActivity.swift
+        Sources/Brim/Modules/Memory/MemoryBreakdown.swift
         Sources/Brim/Modules/Memory/MemoryRunaway.swift
         Sources/Brim/Modules/Memory/MemoryStrings.swift
+        Sources/Brim/Modules/Sound/SoundModel.swift
+        Sources/Brim/Modules/Sound/SoundStrings.swift
         Sources/Brim/Core/Defaults.swift
         Sources/Brim/Core/NotchStrings.swift
         Sources/Brim/Core/NotchEditorStrings.swift

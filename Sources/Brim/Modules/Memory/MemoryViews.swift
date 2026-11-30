@@ -29,6 +29,15 @@ struct MemoryHeaderView: View {
                 Spacer(minLength: 0)
                 if testRunActive { MemoryChip(text.testRunInProgress, systemImage: "hammer", tint: .orange) }
             }
+            if let parts = summary.parts {
+                Text(text.usedParts(parts))
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(text.partsHelp)
+            }
             HStack(spacing: 8) {
                 Text(text.compressed(MemoryFormat.bytes(summary.compressed)))
                     .font(.system(size: 11))
@@ -123,7 +132,8 @@ struct MemoryChip: View {
     }
 }
 
-/// The lists: Biggest now (open by default while something grows or
+/// The lists: All memory (open by default: "used", every byte of it),
+/// Biggest now (open by default while something grows or
 /// fseventsd leaks), Leftovers (open by default), Heavy & idle apps,
 /// Long-running helpers, Running now, Activity. Each is closed while empty.
 struct MemoryListsView: View {
@@ -131,7 +141,7 @@ struct MemoryListsView: View {
     let text: MemoryStrings
     /// Rows shown per list in the panel; nil shows every row (Settings).
     var limit: Int?
-    @State private var open: Set<String> = ["leftovers"]
+    @State private var open: Set<String> = ["all", "leftovers"]
     /// Lists the person opened past the panel's row limit ("Show N more").
     @State private var unlimited: Set<String> = []
 
@@ -147,6 +157,13 @@ struct MemoryListsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            group("all", text.allMemory, count: service.breakdown.count,
+                  size: service.summary.used > 0 ? service.summary.used : nil) {
+                rows("all", service.breakdown) {
+                    MemoryBreakdownRowView(row: $0, used: service.summary.used, text: text)
+                }
+            }
+            .help(text.allMemoryHelp)
             group("biggest", text.biggestNow, count: service.holders.count, size: nil) {
                 rows("biggest", service.holders) { MemoryHolderRow(holder: $0, service: service, text: text) }
             }
@@ -229,6 +246,34 @@ struct MemoryListsView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// An "All memory" row: a name, its process count, its size and its share
+/// of "used" as a thin bar.
+struct MemoryBreakdownRowView: View {
+    let row: MemoryBreakdownRow
+    let used: UInt64
+    let text: MemoryStrings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(text.breakdownName(row)).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(1)
+                if row.processes > 0 {
+                    Text(text.processes(row.processes)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(MemoryFormat.bytes(row.bytes)).font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
+            }
+            GeometryReader { proxy in
+                Capsule().fill(Color.secondary.opacity(0.35))
+                    .frame(width: proxy.size.width * min(1, Double(row.bytes) / Double(max(used, 1))))
+            }
+            .frame(height: 3)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
     }
 }
 

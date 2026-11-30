@@ -418,9 +418,19 @@ struct ClaudeAccountsPaths: Equatable {
     /// <token>.url: the sign-in link brim-claude hands over while Brim runs
     /// a sign-in (ClaudeSignIn). Mode 0700; swept when the app starts.
     var signInDirectory: String { stateDirectory + "/signin" }
+    /// Antigravity (Gemini) per-account quota files written by `agy-statusline`
+    /// and `agy-record` (ClaudeAllocator).
+    var antigravityDirectory: String { stateDirectory + "/antigravity" }
+    /// Transient headless rate-limit cooldowns recorded by `claude-pool`
+    /// (`brim-claude cooldown`).
+    var cooldownsFile: String { stateDirectory + "/cooldowns.json" }
+    /// Optional remote GPU workstation pool snapshot synced on demand by
+    /// `brim-5090` (never polled on a timer).
+    var workstationFile: String { stateDirectory + "/workstation.json" }
 
     func liveFile(key: String) -> String { liveDirectory + "/" + key + ".json" }
     func sessionFile(_ sessionId: String) -> String { sessionsDirectory + "/" + sessionId + ".json" }
+    func antigravityFile(key: String) -> String { antigravityDirectory + "/" + key + ".json" }
 
     /// Creates the folder (and the state folder above it) with mode 0700.
     func ensureDirectory(_ path: String) throws {

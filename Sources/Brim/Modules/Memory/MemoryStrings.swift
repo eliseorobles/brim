@@ -17,6 +17,22 @@ struct MemoryStrings {
     let wait: String
     let swapFormat: String
     let testRunInProgress: String
+    // What "used" is made of (T-57): the parts add up to it.
+    let partApps: String
+    let partKernel: String
+    let partCompressed: String
+    let partTags: String
+    let partsHelp: String
+    // "All memory" (T-58): every byte of "used".
+    let allMemory: String
+    let allMemoryHelp: String
+    let claudeSessions: String
+    let codexSessions: String
+    let systemProcesses: String
+    let unattributed: String
+    let smallerProcesses: String
+    let oneProcess: String
+    let processesFormat: String
 
     let leftovers: String
     let heavyIdle: String
@@ -155,6 +171,27 @@ struct MemoryStrings {
     func usedOf(_ used: String, _ total: String) -> String { String(format: usedOfFormat, used, total) }
     func compressed(_ amount: String) -> String { String(format: compressedFormat, amount) }
     func swap(_ used: String, _ total: String) -> String { String(format: swapFormat, used, total) }
+    /// "Apps 68.6 GB · Kernel & GPU 9.8 GB · Compressed 2.7 GB · Memory tags
+    /// 574 MB": the parts of "used", tags left out on Macs without them.
+    /// A row's name: an app's or executable's own, or the module's word for it.
+    func breakdownName(_ row: MemoryBreakdownRow) -> String {
+        switch row.kind {
+        case .app, .process: return row.name
+        case .agent(.claude): return claudeSessions
+        case .agent(.codex): return codexSessions
+        case .system: return systemProcesses
+        case .kernel: return partKernel
+        case .tags: return partTags
+        case .unattributed: return unattributed
+        case .smaller: return smallerProcesses
+        }
+    }
+    func processes(_ count: Int) -> String { count == 1 ? oneProcess : String(format: processesFormat, count) }
+    func usedParts(_ parts: MemoryUsedParts) -> String {
+        var pieces = [(partApps, parts.app), (partKernel, parts.wired), (partCompressed, parts.compressor)]
+        if parts.tagStorage > 0 { pieces.append((partTags, parts.tagStorage)) }
+        return pieces.map { "\($0.0) \(MemoryFormat.bytes($0.1))" }.joined(separator: " · ")
+    }
     func parentGone(_ duration: String) -> String { String(format: parentGoneFormat, duration) }
     func ports(_ list: String) -> String { String(format: portsFormat, list) }
     func leftBy(_ app: String) -> String { String(format: leftByFormat, app) }
@@ -262,6 +299,20 @@ extension MemoryStrings {
         wait: "Wait",
         swapFormat: "Swap %@ of %@",
         testRunInProgress: "Test run in progress",
+        partApps: "Apps",
+        partKernel: "Kernel & GPU",
+        partCompressed: "Compressed",
+        partTags: "Memory tags",
+        partsHelp: "These add up to the memory used. All memory, below, shows it by app.",
+        allMemory: "All memory",
+        allMemoryHelp: "Every app with the processes it opened, Claude and Codex sessions, macOS's own processes, the kernel and GPU, and what no process reports. Together they make up the memory used. Sizes are footprints, as in Activity Monitor's Memory column.",
+        claudeSessions: "Claude Code sessions",
+        codexSessions: "Codex sessions",
+        systemProcesses: "macOS processes",
+        unattributed: "Shared, compressor and unmeasured",
+        smallerProcesses: "Smaller apps and processes",
+        oneProcess: "1 process",
+        processesFormat: "%d processes",
         leftovers: "Leftovers",
         heavyIdle: "Heavy & idle apps",
         helpers: "Long-running helpers",

@@ -5,9 +5,9 @@
 <h1 align="center">Brim</h1>
 
 <p align="center">
-  <b>A free, open-source Mac menu bar app for developers who live in Claude Code.</b><br>
-  Run several Claude Code accounts side by side, keep a dev Mac's memory in check,<br>
-  and get a full system monitor and Mac toolkit in one place.
+  <b>A free, open-source Mac menu bar app for developers and ML researchers who live in AI coding agents.</b><br>
+  Run several Claude Code accounts side by side, orchestrate quota &amp; research guardrails across Claude, Gemini and Codex,<br>
+  keep a dev Mac's memory in check, and get a full system monitor and Mac toolkit in one place.
 </p>
 
 <p align="center">
@@ -28,13 +28,16 @@
 ---
 
 **Brim is a free, open-source macOS menu bar app for Apple Silicon Macs.** It
-lets one person use several Claude Code accounts on the same Mac (each one's
+lets one person run several Claude Code accounts on the same Mac (each one's
 usage at a glance, automatic account picking, and moving a conversation to
-another account when one hits its limit), ends leftover dev processes when
-memory gets tight, and bundles a system monitor, Port Manager, Kill Process,
-Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, keep
-awake and a Dynamic Island. It has no account, no telemetry and no
-subscription. Brim is written in Swift, licensed GPL-3.0-or-later, and based on
+another account when one hits its limit), dynamically routes headless agent and
+GPU research workloads across Claude Code, Google Antigravity / Gemini and
+OpenAI Codex reviewers with deterministic research-integrity guards, ends
+leftover dev processes when memory gets tight, and bundles a system monitor,
+Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app
+updates, clipboard history, sound controls, keep awake and a Dynamic Island. It
+has no account, no telemetry and no subscription. Brim is written in Swift,
+licensed GPL-3.0-or-later, and based on
 [Vorssaint](https://github.com/vorssaint/vorssaint-utils).
 
 ## Why Brim
@@ -70,6 +73,10 @@ stops loading and asks for no permissions.
   any account.
 - **MCP servers per repo.** Every MCP server is on everywhere by default; you
   can switch one off for a single repo, or add servers that only one repo uses.
+- **Code reviewers switch (optional).** When a local `glance.mjs` Codex
+  reviewer setup is installed, switch reviewer models on or off from the menu
+  bar panel with renewal timestamps parsed so renewed models can be re-enabled
+  automatically.
 - **Hands off your credentials.** Brim never reads, copies or refreshes a
   Claude sign-in. Claude Code keeps its own credentials for each folder.
 
@@ -79,6 +86,46 @@ cc work                 # start on the account labelled "work"
 # ...the account hits its limit: /exit, then
 cx                      # continue the same conversation on another account
 cx --to personal        # ...or on a specific one
+```
+
+### Multi-provider allocator, headless worker pool & GPU research guard
+
+- **Event-driven runway allocator (`brim-claude plan`).** Computes live runway
+  across all signed-in Claude Code accounts, Google Antigravity / Gemini CLI
+  sessions (`agy-statusline` stacked status line), and `glance.mjs` reviewer
+  switches in `<5 ms` from local state files—no background polling, no network
+  calls, and no credential access.
+- **Capability-aware tiering (`claude-pool`).** Inspects each account's local
+  model catalog (`<orgUuid>-*-cc.json`) to distinguish uncapped Tier-1 frontier
+  reasoning models (without `refusal_fallback`) from standard Max/Team accounts.
+  Tier-1 accounts stay reserved for novel math, solver design and planning
+  (`--tier1`), while `claude-pool` drains non-Tier-1 accounts in
+  soonest-weekly-reset order with automatic 5-hour rate-limit cooldown failover
+  and strict subscription-only isolation (`ANTHROPIC_API_KEY` stripped, `$0`
+  overage).
+- **Deterministic ML research guard (`stage0_verify.py`).** Zero-dependency
+  Python harness check (companion to
+  [Claude Research Guard](https://github.com/eliseorobles/claude-research-guard))
+  that pre-verifies SHA-256 file and git pins in 0 LLM tokens before launch,
+  enforces stream-level model-ID locks mid-run (catching silent model
+  downgrades), and checks Python AST training invariants (`backward()` inside
+  `no_grad`, syntax errors) plus `result.json` vs prose report consistency
+  before a run can mark `PASS`.
+- **Always-on GPU workstation pool (`brim-5090`).** Manages isolated per-account
+  OS slots (`USERPROFILE` / `CLAUDE_CONFIG_DIR`) on a remote Windows GPU
+  workstation over SSH while sharing SSH keys and multi-GB HuggingFace weight
+  caches via directory junctions. Short rolling rate windows sleep and resume
+  the same conversation cache; weekly quota limits auto-swap mid-job to the
+  next healthy account or model family via git/checkpoint handoff briefs,
+  holding briefs safely in `pending\` rather than failing queues when all slots
+  are cooling down.
+
+```sh
+brim-claude plan                                    # live cross-provider runway & task routing
+claude-pool -p "Run test suite and fix warnings"    # soonest-resetting non-Tier-1 worker pool
+claude-pool --tier1 -p "Audit solver derivation"    # reserved uncapped Tier-1 brain
+claude-pool --research-clean --guard-dir . -p "..." # Opus xhigh + deterministic AST/artifact guard
+brim-5090 status                                    # GPU workstation utilization & slot health
 ```
 
 ### Memory
@@ -112,11 +159,13 @@ fan control through a privileged helper.
 | Homebrew | Manage formulae and casks, with Homebrew's public install counts |
 | App Updates | Checks your apps' own update feeds, the App Store and Homebrew casks for new versions |
 
-### Clipboard, keep awake and the Dynamic Island
+### Clipboard, sound, keep awake and the Dynamic Island
 
 - **Clipboard history** with search, pinned items, ⌘1 to ⌘9 pasting, images
   and files, and paste as plain text. Content its source app marks as
   concealed (password managers) is never recorded.
+- **Sound**: the volume and mute of the speaker and the microphone in use,
+  and one click to switch either to another device. It asks for no permission.
 - **Keep awake**, including closed-lid mode.
 - **Dynamic Island** around the notch, with Controls, Clipboard, System and AI
   agents pages (Claude Code and Codex usage, plus a speed test).
@@ -177,12 +226,13 @@ downloads from Cloudflare; Claude and Codex usage come from `claude` and
 ## Uninstalling
 
 Settings › Advanced › Uninstall Brim completely removes the app and everything
-it set up. It first takes back the Claude Code status line and shell
-integration, then deletes Brim's Claude accounts state in `~/.config/brim/claude`
-(`~/.config/brim-dev/claude` for the Developer app), and the `brim` or
-`brim-dev` folder above it when nothing else is in it. From a checkout,
-`Tools/uninstall.sh` does the same (`Tools/uninstall.sh --dev` for the
-Developer app).
+it set up. It first takes back the multi-agent orchestrator (`claude-pool`,
+`brim-5090`, Antigravity `statusLine` and `AGENTS.md` block), the Claude Code
+status line and shell integration, then deletes Brim's Claude accounts state in
+`~/.config/brim/claude` (`~/.config/brim-dev/claude` for the Developer app),
+and the `brim` or `brim-dev` folder above it when nothing else is in it. From a
+checkout, `Tools/uninstall.sh` does the same (`Tools/uninstall.sh --dev` for
+the Developer app).
 
 ## FAQ
 
@@ -230,14 +280,17 @@ No. Brim needs an Apple Silicon Mac and macOS 14 or newer.
 **How is Brim related to Vorssaint?**
 Brim is a hard fork of [Vorssaint](https://github.com/vorssaint/vorssaint-utils),
 an open-source macOS menu bar toolkit. It keeps Vorssaint's monitor and Mac
-tools, removes the window, dock, mouse, keyboard and sound features, and adds
-the Claude Code accounts and Memory modules. As Vorssaint's
+tools, removes its window, dock, mouse, keyboard and sound features, and adds
+the Claude Code accounts and Memory modules and a small Sound section of its
+own. As Vorssaint's
 [trademark terms](TRADEMARKS.md) require, it has its own name, icon, bundle ID
 and signing identity.
 
-**Is Brim made by Anthropic?**
+**Is Brim made by Anthropic, Google or OpenAI?**
 No. Brim is an independent project and is not affiliated with or endorsed by
-Anthropic. Claude and Claude Code are trademarks of Anthropic.
+Anthropic, Google or OpenAI. Claude and Claude Code are trademarks of
+Anthropic; Gemini and Antigravity are trademarks of Google; OpenAI and Codex
+are trademarks of OpenAI.
 
 ## Contributing
 

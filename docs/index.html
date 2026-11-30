@@ -36,11 +36,11 @@
       "@id": "https://eliseorobles.github.io/brim/#app",
       "name": "Brim",
       "alternateName": "Brim for Mac",
-      "description": "Brim is a free, open-source macOS menu bar app for Apple Silicon Macs. It runs several Claude Code accounts side by side with per-account usage, automatic account picking and moving a conversation to another account; ends leftover development processes when memory is tight; and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, keep awake and a Dynamic Island.",
+      "description": "Brim is a free, open-source macOS menu bar app for Apple Silicon Macs. It runs several Claude Code accounts side by side with per-account usage, automatic account picking and moving a conversation to another account; ends leftover development processes when memory is tight; and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, sound controls, keep awake and a Dynamic Island.",
       "applicationCategory": "DeveloperApplication",
       "applicationSubCategory": "Menu bar utility",
       "operatingSystem": "macOS 14 or later, Apple Silicon",
-      "softwareVersion": "3.4.4",
+      "softwareVersion": "3.5.0",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
       "license": "https://spdx.org/licenses/GPL-3.0-or-later.html",
@@ -53,10 +53,15 @@
         "claude, cc and cx shell commands to start on or move between Claude Code accounts",
         "Conversations synced across accounts so /resume works on any account",
         "Per-repo MCP server switches for Claude Code",
+        "Optional code reviewers switch for local glance.mjs Codex reviewer setups",
+        "Dynamic multi-provider quota allocator across Claude Code, Google Antigravity / Gemini, and OpenAI Codex",
+        "claude-pool headless worker pool with capability-aware Tier-1 separation and soonest-reset failover",
+        "GPU workstation multi-slot auto-swap pool and zero-dependency Stage-0/AST ML research guard",
         "Memory module: leftover dev process groups, idle apps, runaway brake, fseventsd leak detection",
         "System monitor: CPU, GPU, memory, network, disk, power, fans, connected devices",
         "Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew, App Updates",
         "Clipboard history with paste as plain text",
+        "Sound: volume, mute and switching the speaker and microphone",
         "Keep awake, including closed-lid mode",
         "Dynamic Island with AI agent usage"
       ],
@@ -111,7 +116,7 @@
         { "@type": "Question", "name": "Does Brim run on Intel Macs?",
           "acceptedAnswer": { "@type": "Answer", "text": "No. Brim needs an Apple Silicon Mac and macOS 14 or newer." } },
         { "@type": "Question", "name": "How is Brim related to Vorssaint?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Brim is a hard fork of Vorssaint, an open-source macOS menu bar toolkit. It keeps Vorssaint's monitor and Mac tools, removes the window, dock, mouse, keyboard and sound features, and adds the Claude Code accounts and Memory modules, under its own name, icon, bundle ID and signing identity." } },
+          "acceptedAnswer": { "@type": "Answer", "text": "Brim is a hard fork of Vorssaint, an open-source macOS menu bar toolkit. It keeps Vorssaint's monitor and Mac tools, removes its window, dock, mouse, keyboard and sound features, and adds the Claude Code accounts and Memory modules and a small Sound section of its own, under its own name, icon, bundle ID and signing identity." } },
         { "@type": "Question", "name": "Is Brim made by Anthropic?",
           "acceptedAnswer": { "@type": "Answer", "text": "No. Brim is an independent project and is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic." } }
       ]
@@ -233,6 +238,7 @@
       <a class="brand" href="./"><img src="assets/favicon-64.png" alt="" width="30" height="30">Brim</a>
       <div class="links">
         <a href="#claude-code-accounts">Claude Code accounts</a>
+        <a href="#orchestration">Orchestration &amp; Guard</a>
         <a href="#memory">Memory</a>
         <a href="#tools">Tools</a>
         <a href="#faq">FAQ</a>
@@ -257,7 +263,7 @@
 
 <main class="wrap">
   <div class="definition">
-    <p><strong>Brim is a free, open-source macOS menu bar app for Apple Silicon Macs.</strong> It lets one person use several Claude Code accounts on the same Mac, ends leftover development processes when memory gets tight, and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, keep awake and a Dynamic Island. No account, no telemetry, no subscription. Written in Swift and licensed GPL-3.0-or-later.</p>
+    <p><strong>Brim is a free, open-source macOS menu bar app for Apple Silicon Macs.</strong> It lets one person use several Claude Code accounts on the same Mac, ends leftover development processes when memory gets tight, and bundles a system monitor, Port Manager, Kill Process, Cleaner, Uninstaller, Homebrew manager, app updates, clipboard history, sound controls, keep awake and a Dynamic Island. No account, no telemetry, no subscription. Written in Swift and licensed GPL-3.0-or-later.</p>
   </div>
 
   <section id="claude-code-accounts">
@@ -281,6 +287,30 @@
 <span class="c"># conversation on another account</span>
 <span class="p">$ </span>cx
 <span class="p">$ </span>cx --to personal</pre>
+    </div>
+  </section>
+
+  <section id="orchestration">
+    <h2>Multi-provider allocator &amp; GPU research guard</h2>
+    <p class="lede">Route autonomous coding and ML research across Claude Code, Google Antigravity / Gemini and OpenAI Codex reviewers without burning frontier quota on boilerplate or letting silent model fallbacks corrupt experiments.</p>
+    <div class="split">
+      <ul class="points">
+        <li><b>Event-driven runway allocator</b><span><code>brim-claude plan</code> reads live local usage across Claude Code, Antigravity (<code>agy-statusline</code>) and <code>glance.mjs</code> reviewers in under 5&nbsp;ms, with zero polling.</span></li>
+        <li><b>Capability-aware tiering</b><span>Inspects local model catalogs to keep uncapped Tier-1 reasoning brains (without <code>refusal_fallback</code>) on novel math &amp; architecture while <code>claude-pool</code> drains expiring Max/Team worker windows first.</span></li>
+        <li><b>Deterministic research guard</b><span><code>stage0_verify.py</code> verifies SHA-256 &amp; git pins in 0 tokens, locks streamed model IDs mid-run, and checks Python ASTs &amp; <code>result.json</code> vs prose claims after execution.</span></li>
+        <li><b>Always-on GPU workstation pool</b><span><code>brim-5090</code> manages isolated per-account slots sharing model weight caches via junctions, auto-swapping mid-job on quota limits without failing queues.</span></li>
+      </ul>
+      <pre class="term" aria-label="Example orchestration commands"><span class="c"># live cross-provider runway &amp; task routing</span>
+<span class="p">$ </span>brim-claude plan
+
+<span class="c"># drain soonest-expiring worker account automatically</span>
+<span class="p">$ </span>claude-pool -p "Run tests and fix compiler warnings"
+
+<span class="c"># AST &amp; artifact-guarded ML experiment sweep</span>
+<span class="p">$ </span>claude-pool --research-clean --guard-dir . -p "..."
+
+<span class="c"># GPU workstation utilization &amp; isolated slot pool</span>
+<span class="p">$ </span>brim-5090 status</pre>
     </div>
   </section>
 
@@ -308,6 +338,7 @@
       <div class="card"><h3>Uninstaller</h3><p>Removes an app together with the files it leaves around the system.</p></div>
       <div class="card"><h3>Homebrew &amp; App Updates</h3><p>Manage formulae and casks, and find new versions of your apps.</p></div>
       <div class="card"><h3>Clipboard history</h3><p>Search, pins, ⌘1 to ⌘9 pasting and paste as plain text. Concealed content is never recorded.</p></div>
+      <div class="card"><h3>Sound</h3><p>Volume and mute for the speaker and microphone in use, and one click to switch either one.</p></div>
       <div class="card"><h3>Keep awake</h3><p>Keep the Mac awake, including with the lid closed.</p></div>
       <div class="card"><h3>Dynamic Island</h3><p>An island around the notch with controls, clipboard, system and AI agent usage.</p></div>
     </div>
@@ -340,7 +371,7 @@
     <details><summary>How do I find which process is using a port on macOS?</summary><p>Open Brim's Port Manager to see every listening port and the process behind it, and end it from there. Without Brim, run <code>lsof -nP -iTCP:3000 -sTCP:LISTEN</code>.</p></details>
     <details><summary>Is Brim free? Does it collect data?</summary><p>Brim is free and open source under GPL-3.0-or-later. It has no telemetry, no analytics and no account.</p></details>
     <details><summary>Does Brim run on Intel Macs?</summary><p>No. Brim needs an Apple Silicon Mac and macOS 14 or newer.</p></details>
-    <details><summary>How is Brim related to Vorssaint?</summary><p>Brim is a hard fork of <a href="https://github.com/vorssaint/vorssaint-utils">Vorssaint</a>, an open-source macOS menu bar toolkit. It keeps Vorssaint's monitor and Mac tools, removes the window, dock, mouse, keyboard and sound features, and adds the Claude Code accounts and Memory modules, under its own name, icon, bundle ID and signing identity.</p></details>
+    <details><summary>How is Brim related to Vorssaint?</summary><p>Brim is a hard fork of <a href="https://github.com/vorssaint/vorssaint-utils">Vorssaint</a>, an open-source macOS menu bar toolkit. It keeps Vorssaint's monitor and Mac tools, removes its window, dock, mouse, keyboard and sound features, and adds the Claude Code accounts and Memory modules and a small Sound section of its own, under its own name, icon, bundle ID and signing identity.</p></details>
     <details><summary>Is Brim made by Anthropic?</summary><p>No. Brim is an independent project and is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.</p></details>
   </section>
 </main>

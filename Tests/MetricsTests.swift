@@ -23,6 +23,7 @@ struct MetricsTests {
                 BrimClaudeSignInTests.run(suite)
                 BrimClaudeMCPTests.run(suite)
                 BrimClaudeReviewersTests.run(suite)
+                BrimClaudeAllocatorTests.run(suite)
             }),
             ("claude-own-folders", { BrimClaudeAccountsTests.ownFolderChecks(suite) }),
             ("file-events", {
@@ -34,6 +35,7 @@ struct MetricsTests {
                 BrimMemoryTests.reviewFixes(suite)
                 BrimMemoryTests.runawayAndAlerts(suite)
             }),
+            ("sound", { BrimSoundTests.run(suite) }),
             ("harness", {
                 TestHarnessTests.run(suite)
                 PreferenceNamespaceTests.run(suite)

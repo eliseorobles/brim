@@ -69,6 +69,8 @@ struct ClaudeAccountsPanelSection: View {
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
+                ClaudeAllocatorCard(text: text)
+                    .padding(.top, 4)
                 ClaudeReviewersCard(text: text)
                     .padding(.top, 4)
             }

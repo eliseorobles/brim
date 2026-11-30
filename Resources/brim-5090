@@ -1,0 +1,396 @@
+#!/bin/zsh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Robles Consulting LLC
+#
+# brim-5090: Brim's Mac-side CLI for managing an always-on Windows GPU
+# workstation's multi-account slot pool over SSH (zero background polling).
+#
+# Configuration overrides can be placed in ~/.config/brim/workstation.env
+# (or passed via BRIM_WORKSTATION_* environment variables).
+#
+# Uses PowerShell `-EncodedCommand` (UTF-16LE Base64) so Windows OpenSSH's
+# `cmd.exe` shell never mangles quotes, pipes, or redirections.
+
+set -euo pipefail
+
+ENV_FILE="${BRIM_WORKSTATION_ENV:-$HOME/.config/brim/workstation.env}"
+if [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]]; then
+    source "$ENV_FILE"
+fi
+
+HOST="${BRIM_WORKSTATION_HOST:-gpu-workstation}"
+REMOTE_USER="${BRIM_WORKSTATION_USER:-brimworker}"
+STAGE_DIR="${BRIM_WORKSTATION_STAGE_DIR:-C:\\ProgramData\\Brim\\pool}"
+SLOTS_ROOT="${BRIM_WORKSTATION_SLOTS_DIR:-C:\\Users\\${REMOTE_USER}\\slots}"
+QUEUE_ROOT="${BRIM_WORKSTATION_QUEUE_DIR:-C:\\Users\\${REMOTE_USER}\\brim-queue}"
+RESULTS_ROOT="${BRIM_WORKSTATION_RESULTS_DIR:-${QUEUE_ROOT}\\results}"
+JOB_WORK_ROOT="${BRIM_WORKSTATION_WORK_DIR:-${QUEUE_ROOT}\\work}"
+POOL_STATE="${BRIM_WORKSTATION_STATE_FILE:-${QUEUE_ROOT}\\pool-state.json}"
+CRED_FILE="${BRIM_WORKSTATION_CRED_FILE:-C:\\ProgramData\\Brim\\account\\worker.cred}"
+AUTH_DIR="${BRIM_WORKSTATION_AUTH_DIR:-C:\\ProgramData\\Brim\\account}"
+TOOLS_BIN="${BRIM_WORKSTATION_TOOLS_BIN:-C:\\ProgramData\\Brim\\tools\\bin}"
+DRY_MODULE="${BRIM_WORKSTATION_DRY_MODULE:-C:\\ProgramData\\Brim\\queue\\bin\\agy-dry.ps1}"
+LAUNCHER_EXE="${BRIM_WORKSTATION_LAUNCHER:-}"
+PYTHON_EXE="${BRIM_WORKSTATION_PYTHON:-}"
+
+SCRIPT_DIR="${0:A:h}"
+
+find_workstation_dir() {
+    local candidate
+    for candidate in \
+        "$SCRIPT_DIR/workstation" \
+        "$SCRIPT_DIR/../Resources/workstation" \
+        "$HOME/.config/brim/workstation" \
+        "/Applications/Brim.app/Contents/Resources/workstation" \
+        "/Applications/BrimDeveloper.app/Contents/Resources/workstation"; do
+        [[ -d "$candidate" ]] && { print -r -- "$candidate"; return 0; }
+    done
+    return 1
+}
+
+state_dir() {
+    if [[ -n "${BRIM_CLAUDE_STATE_DIR:-}" ]]; then
+        print -r -- "$BRIM_CLAUDE_STATE_DIR"
+    else
+        print -r -- "$HOME/.config/brim/claude"
+    fi
+}
+
+ps_remote() {
+    local script="$1"
+    local encoded
+    encoded="$(/usr/bin/python3 -I -c 'import base64, sys; print(base64.b64encode(sys.stdin.read().encode("utf-16le")).decode("ascii"))' <<<"$script")"
+    ssh -n -o BatchMode=yes -o ConnectTimeout=8 "$HOST" \
+        "powershell -InputFormat None -OutputFormat Text -NoProfile -NonInteractive -EncodedCommand $encoded" 2>/dev/null
+}
+
+open_private_browser() {
+    local url="$1"
+    if [[ -d "/Applications/Google Chrome.app" ]]; then
+        open -na "Google Chrome" --args --incognito "$url" >/dev/null 2>&1 && return 0
+    elif [[ -d "/Applications/Brave Browser.app" ]]; then
+        open -na "Brave Browser" --args --incognito "$url" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+usage() {
+    cat >&2 <<'EOF'
+usage: brim-5090 <command> [args]
+
+Commands:
+  status                              Query live GPU, queue & slot pool status over SSH and update workstation.json
+  stage                               Upload Brim's workstation runtime and config into BRIM_WORKSTATION_STAGE_DIR
+  add-slot <name> <prov> <tier> [iso] Register or update an isolated slot (`agy|claude|codex`, `tier1|opus|astra|sol`)
+  login-agy <slot>                    Start ConPTY Google OAuth for an Antigravity slot and print the URL
+  submit-agy-code <slot> <code>       Submit the Google OAuth code for a waiting `login-agy` slot and verify sign-in
+  login-claude <slot> <email>         Start Claude OAuth for an isolated slot and print the pre-filled URL
+  submit-claude-code <slot> <code>    Submit the Claude OAuth code for a waiting `login-claude` slot and verify sign-in
+  conserve <cap|auto|off>             Set the workstation's concurrent Carbon job cap (`auto` uses `brim-claude plan`)
+  cooldown <slot> [mins|iso]          Mark a workstation slot cooling down for <mins> (default: 60) or until <iso>
+EOF
+}
+
+cmd="${1:-status}"
+shift $(( $# > 0 ? 1 : 0 ))
+
+case "$cmd" in
+    status)
+        sdir="$(state_dir)"
+        mkdir -p "$sdir"
+        remote_ps="
+\$ProgressPreference = 'SilentlyContinue'
+\$pool = '${STAGE_DIR}\\pool-5090.ps1'
+\$env:BRIM_POOL_STATE = '${POOL_STATE}'
+\$env:BRIM_SLOTS_ROOT = '${SLOTS_ROOT}'
+\$env:BRIM_QUEUE_ROOT = '${QUEUE_ROOT}'
+if (Test-Path -LiteralPath \$pool) {
+  . \$pool
+  Get-PoolStatusJson -QueueRoot '${QUEUE_ROOT}'
+} else {
+  \$q = '${QUEUE_ROOT}'
+  \$run = @(Get-ChildItem -LiteralPath \"\$q\\running\" -Filter *.md -ErrorAction SilentlyContinue).Count
+  \$pend = @(Get-ChildItem -LiteralPath \"\$q\\pending\" -Filter *.md -ErrorAction SilentlyContinue).Count
+  \$smi = (& nvidia-smi.exe --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>\$null | Select-Object -First 1)
+  \$gpu = if (\"\$smi\".Trim() -match '^\\d+\$') { [int]\"\$smi\".Trim() } else { \$null }
+  (@{
+    host = \$env:COMPUTERNAME
+    updatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    runningJobs = \$run
+    pendingJobs = \$pend
+    gpuUtilizationPercent = \$gpu
+    conserveCap = 0
+    slots = @()
+  } | ConvertTo-Json -Compress -Depth 4)
+}
+"
+        raw="$(ps_remote "$remote_ps")"
+        json="$(/usr/bin/python3 -I -c '
+import json, sys
+for line in reversed(sys.stdin.read().splitlines()):
+    s = line.strip()
+    if s.startswith("{") and s.endswith("}"):
+        json.loads(s)
+        print(s)
+        sys.exit(0)
+sys.exit(1)
+' <<<"$raw")"
+        tmp="$sdir/.workstation.json.$$"
+        print -r -- "$json" > "$tmp"
+        mv -f "$tmp" "$sdir/workstation.json"
+        /usr/bin/python3 -I -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+gpu_val = d.get("gpuUtilizationPercent")
+gpu = f"{gpu_val}%" if gpu_val is not None else "n/a"
+cap = d.get("conserveCap") or "unthrottled"
+host = d.get("host")
+run_n = d.get("runningJobs")
+pend_n = d.get("pendingJobs")
+print(f"host: {host} | running: {run_n} | pending: {pend_n} | gpu: {gpu} | carbon cap: {cap}")
+for s in d.get("slots", []):
+    cd = s.get("cooldownUntil")
+    st = "usable" if s.get("usable") else f"cooling until {cd}"
+    name, prov, tier = s.get("name"), s.get("provider"), s.get("tier")
+    print(f"  - {name} ({prov}/{tier}): {st}")
+' <<<"$json"
+        ;;
+
+    stage)
+        wdir="$(find_workstation_dir)" || { print -ru2 -- "brim-5090: workstation runtime files not found"; exit 1; }
+        tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/brim-5090-stage.XXXXXX")"
+        tarball="${tmpdir}/stage.tar"
+        trap 'rm -rf "$tmpdir"' EXIT
+        cp "$wdir"/stage0_verify.py "$wdir"/pool-5090.ps1 "$wdir"/claude-exec.ps1 \
+           "$wdir"/agy-slot-exec.ps1 "$wdir"/pool-exec.ps1 "$wdir"/slot-login.py \
+           "$wdir"/claude_conpty_login.py "$tmpdir/"
+        /usr/bin/python3 -I - "$tmpdir/workstation-config.json" \
+            "$SLOTS_ROOT" "$QUEUE_ROOT" "$RESULTS_ROOT" "$JOB_WORK_ROOT" "$POOL_STATE" \
+            "$TOOLS_BIN" "$DRY_MODULE" "$PYTHON_EXE" <<'PY'
+import json, sys
+out, slots, queue, results, work, state, tools, dry_mod, py_exe = sys.argv[1:]
+cfg = {
+    "slotsRoot": slots,
+    "queueRoot": queue,
+    "resultsRoot": results,
+    "jobWorkRoot": work,
+    "poolState": state,
+    "claudeExe": tools + r"\claude.exe",
+    "agyExe": tools + r"\agy.cmd",
+    "dryModule": dry_mod,
+    "pythonExe": py_exe,
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(cfg, fh, indent=2)
+    fh.write("\n")
+PY
+        tar -cf "$tarball" -C "$tmpdir" \
+            stage0_verify.py pool-5090.ps1 claude-exec.ps1 agy-slot-exec.ps1 \
+            pool-exec.ps1 slot-login.py claude_conpty_login.py workstation-config.json
+        ps_remote "New-Item -ItemType Directory -Force -Path '${STAGE_DIR}', '${TOOLS_BIN}' | Out-Null" >/dev/null
+        ssh -o BatchMode=yes "$HOST" "C:\\Windows\\System32\\tar.exe -xf - -C \"${STAGE_DIR}\"" < "$tarball"
+        ps_remote "
+\$srcClaude = Join-Path \$env:USERPROFILE '.local\\bin\\claude.exe'
+\$dstClaude = '${TOOLS_BIN}\\claude.exe'
+if ((Test-Path -LiteralPath \$srcClaude -PathType Leaf) -and -not (Test-Path -LiteralPath \$dstClaude)) {
+  Copy-Item -LiteralPath \$srcClaude -Destination \$dstClaude -Force
+  & icacls.exe \$dstClaude /reset /C /Q | Out-Null
+}
+& icacls.exe '${STAGE_DIR}' /grant '${REMOTE_USER}:(OI)(CI)(RX)' /Q | Out-Null
+" >/dev/null
+        print -r -- "staged Brim workstation runtime at $HOST:$STAGE_DIR"
+        ;;
+
+    add-slot)
+        slot="${1:-}"; prov="${2:-}"; tier="${3:-}"; reset_iso="${4:-}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' && "$prov" =~ '^(agy|claude|codex)$' && "$tier" =~ '^(tier1|opus|astra|sol)$' ]] || { usage; exit 2; }
+        [[ -z "$reset_iso" || "$reset_iso" =~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$' ]] || { print -ru2 -- "brim-5090: invalid UTC ISO timestamp: $reset_iso"; exit 2; }
+        effort="high"
+        [[ "$prov" == "claude" ]] && effort="xhigh"
+        ps_add="
+\$pw = [IO.File]::ReadAllText('${CRED_FILE}').Trim()
+\$psExe = \"\$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\"
+\$inner = '\$env:BRIM_POOL_STATE = ''${POOL_STATE}''; \$env:BRIM_SLOTS_ROOT = ''${SLOTS_ROOT}''; . ''${STAGE_DIR}\\pool-5090.ps1''; Initialize-PoolSlot -SlotName ''${slot}'' -Provider ''${prov}'' -Tier ''${tier}'' -Effort ''${effort}'' -WeeklyResetsAt ''${reset_iso}'''
+\$enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(\$inner))
+\$exe = if ('${LAUNCHER_EXE}') { '${LAUNCHER_EXE}' } else { \$psExe }
+\$args = if ('${LAUNCHER_EXE}') { \"\$psExe -NoProfile -NonInteractive -EncodedCommand \$enc\" } else { \"-NoProfile -NonInteractive -EncodedCommand \$enc\" }
+\$act = New-ScheduledTaskAction -Execute \$exe -Argument \$args
+\$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+Unregister-ScheduledTask -TaskName 'BrimAddSlot-${slot}' -Confirm:\$false -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName 'BrimAddSlot-${slot}' -Action \$act -Settings \$set -User '${REMOTE_USER}' -Password \$pw -Force | Out-Null
+Remove-Variable pw
+Start-ScheduledTask -TaskName 'BrimAddSlot-${slot}'
+for (\$i = 0; \$i -lt 20; \$i++) {
+  \$t = Get-ScheduledTask -TaskName 'BrimAddSlot-${slot}' -ErrorAction SilentlyContinue
+  if (-not \$t -or \$t.State -ne 'Running') { break }
+  Start-Sleep -Milliseconds 500
+}
+Unregister-ScheduledTask -TaskName 'BrimAddSlot-${slot}' -Confirm:\$false -ErrorAction SilentlyContinue
+Write-Output 'SLOT_READY:${slot}'
+"
+        ps_remote "$ps_add"
+        ;;
+
+    login-agy)
+        slot="${1:-}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' ]] || { usage; exit 2; }
+        ps_script="
+\$pw = [IO.File]::ReadAllText('${CRED_FILE}').Trim()
+\$slotDir = '${SLOTS_ROOT}\\${slot}'
+\$log = \"\$slotDir\\agy-login.log\"
+\$code = '${AUTH_DIR}\\agy-auth-${slot}.code'
+Remove-Item -LiteralPath \$log, \$code -Force -ErrorAction SilentlyContinue
+\$pyExe = if ('${PYTHON_EXE}') { '${PYTHON_EXE}' } else { (Get-Command python.exe -ErrorAction SilentlyContinue).Source }
+if (-not \$pyExe) { \$pyExe = 'python.exe' }
+\$cmdArgs = '\"' + \$pyExe + '\" -I -B \"${STAGE_DIR}\\slot-login.py\" --provider agy --slot-dir \"' + \$slotDir + '\" --exe \"${TOOLS_BIN}\\agy.cmd\" --log \"' + \$log + '\" --code-file \"' + \$code + '\"'
+\$exe = if ('${LAUNCHER_EXE}') { '${LAUNCHER_EXE}' } else { \$pyExe }
+\$taskArg = if ('${LAUNCHER_EXE}') { \$cmdArgs } else { '-I -B \"${STAGE_DIR}\\slot-login.py\" --provider agy --slot-dir \"' + \$slotDir + '\" --exe \"${TOOLS_BIN}\\agy.cmd\" --log \"' + \$log + '\" --code-file \"' + \$code + '\"' }
+\$act = New-ScheduledTaskAction -Execute \$exe -Argument \$taskArg
+\$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
+\$taskName = 'BrimSlotLogin-${slot}'
+Unregister-ScheduledTask -TaskName \$taskName -Confirm:\$false -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName \$taskName -Action \$act -Settings \$set -User '${REMOTE_USER}' -Password \$pw -Force | Out-Null
+Remove-Variable pw
+Start-ScheduledTask -TaskName \$taskName
+for (\$i = 0; \$i -lt 40; \$i++) {
+  if (Test-Path -LiteralPath \$log) {
+    \$txt = Get-Content -LiteralPath \$log -Raw -ErrorAction SilentlyContinue
+    if (\$txt -match 'https://accounts\\.google\\.com/\\S+') { Write-Output \$Matches[0]; exit 0 }
+    if (\$txt -match 'ok=True') { Write-Output 'ALREADY_SIGNED_IN'; exit 0 }
+  }
+  Start-Sleep -Milliseconds 500
+}
+if (Test-Path -LiteralPath \$log) { Get-Content -LiteralPath \$log } else { Write-Output 'TIMED_OUT_WAITING_FOR_URL' }
+"
+        url="$(ps_remote "$ps_script" | tr -d '\r' | tail -n 1)"
+        print -r -- "$url"
+        if [[ "$url" == https://* ]]; then
+            open_private_browser "$url" || true
+        fi
+        ;;
+
+    submit-agy-code)
+        slot="${1:-}"; code="${2:-}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' && -n "$code" ]] || { usage; exit 2; }
+        code_b64="$(/usr/bin/python3 -I -c 'import base64,sys; print(base64.b64encode(sys.argv[1].encode("utf-8")).decode("ascii"))' "$code")"
+        ps_script="
+\$bytes = [Convert]::FromBase64String('$code_b64')
+\$codeFile = '${AUTH_DIR}\\agy-auth-${slot}.code'
+[IO.File]::WriteAllBytes(\$codeFile, \$bytes)
+icacls.exe \$codeFile /grant '${REMOTE_USER}:(M)' /Q | Out-Null
+\$log = '${SLOTS_ROOT}\\${slot}\\agy-login.log'
+for (\$i = 0; \$i -lt 40; \$i++) {
+  \$t = Get-ScheduledTask -TaskName 'BrimSlotLogin-${slot}' -ErrorAction SilentlyContinue
+  if (-not \$t -or \$t.State -ne 'Running') { break }
+  Start-Sleep -Milliseconds 500
+}
+Remove-Item -LiteralPath \$codeFile -Force -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'BrimSlotLogin-${slot}' -Confirm:\$false -ErrorAction SilentlyContinue
+if (Test-Path -LiteralPath \$log) { Get-Content -LiteralPath \$log -Tail 6 }
+"
+        ps_remote "$ps_script"
+        ;;
+
+    login-claude)
+        slot="${1:-}"; email="${2:-}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' && "$email" =~ '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' ]] || { usage; exit 2; }
+        ps_start="
+\$pw = [IO.File]::ReadAllText('${CRED_FILE}').Trim()
+\$base = '${SLOTS_ROOT}\\${slot}'
+\$urlFile = \$base + '\\claude-oauth.url'
+\$codeFile = '${AUTH_DIR}\\claude-auth-${slot}.code'
+Remove-Item -LiteralPath \$urlFile, \$codeFile -Force -ErrorAction SilentlyContinue
+\$pyExe = if ('${PYTHON_EXE}') { '${PYTHON_EXE}' } else { (Get-Command python.exe -ErrorAction SilentlyContinue).Source }
+if (-not \$pyExe) { \$pyExe = 'python.exe' }
+\$pyArgs = '-I -B \"${STAGE_DIR}\\claude_conpty_login.py\" ${slot} ${email} --slots-root \"${SLOTS_ROOT}\" --auth-dir \"${AUTH_DIR}\" --claude-exe \"${TOOLS_BIN}\\claude.exe\"'
+\$exe = if ('${LAUNCHER_EXE}') { '${LAUNCHER_EXE}' } else { \$pyExe }
+\$taskArg = if ('${LAUNCHER_EXE}') { '\"' + \$pyExe + '\" ' + \$pyArgs } else { \$pyArgs }
+\$act = New-ScheduledTaskAction -Execute \$exe -Argument \$taskArg
+\$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 20)
+\$taskName = 'BrimClaude-${slot}'
+Unregister-ScheduledTask -TaskName \$taskName -Confirm:\$false -ErrorAction SilentlyContinue
+Register-ScheduledTask -TaskName \$taskName -Action \$act -Settings \$set -User '${REMOTE_USER}' -Password \$pw -Force | Out-Null
+Remove-Variable pw
+Start-ScheduledTask -TaskName \$taskName
+for (\$i = 0; \$i -lt 40; \$i++) {
+  if (Test-Path -LiteralPath \$urlFile) {
+    \$u = (Get-Content -LiteralPath \$urlFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if (\$u -match '^https://') { Write-Output \$u; exit 0 }
+  }
+  Start-Sleep -Milliseconds 500
+}
+Write-Output 'NO_URL_CAPTURED'
+"
+        url="$(ps_remote "$ps_start" | tr -d '\r' | tail -n 1)"
+        print -r -- "$url"
+        if [[ "$url" == https://* ]]; then
+            open_private_browser "$url" || open "$url" || true
+        fi
+        ;;
+
+    submit-claude-code)
+        slot="${1:-}"; code="${2:-}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' && -n "$code" ]] || { usage; exit 2; }
+        code_b64="$(/usr/bin/python3 -I -c 'import base64,sys; print(base64.b64encode(sys.argv[1].encode("utf-8")).decode("ascii"))' "$code")"
+        ps_submit="
+\$bytes = [Convert]::FromBase64String('$code_b64')
+\$codeFile = '${AUTH_DIR}\\claude-auth-${slot}.code'
+[IO.File]::WriteAllBytes(\$codeFile, \$bytes)
+icacls.exe \$codeFile /grant '${REMOTE_USER}:(M)' /Q | Out-Null
+for (\$i = 0; \$i -lt 30; \$i++) {
+  \$t = Get-ScheduledTask -TaskName 'BrimClaude-${slot}' -ErrorAction SilentlyContinue
+  if (-not \$t -or \$t.State -ne 'Running') { break }
+  Start-Sleep -Milliseconds 500
+}
+Unregister-ScheduledTask -TaskName 'BrimClaude-${slot}' -Confirm:\$false -ErrorAction SilentlyContinue
+\$base = '${SLOTS_ROOT}\\${slot}'
+Remove-Item -LiteralPath (\$base + '\\claude-oauth.*') -Force -ErrorAction SilentlyContinue
+\$cfg = \$base + '\\.claude-config\\.claude.json'
+if (Test-Path -LiteralPath \$cfg) {
+  \$j = Get-Content -LiteralPath \$cfg -Raw | ConvertFrom-Json
+  if (\$j.oauthAccount -and \$j.oauthAccount.emailAddress) {
+    Write-Output ('SIGNED_IN:' + \$j.oauthAccount.emailAddress)
+    exit 0
+  }
+}
+Write-Output 'NOT_SIGNED_IN'
+"
+        ps_remote "$ps_submit"
+        ;;
+
+    conserve)
+        val="${1:-auto}"
+        if [[ "$val" == "off" ]]; then
+            cap=0
+        elif [[ "$val" == "auto" ]]; then
+            bc="${SCRIPT_DIR}/brim-claude"
+            [[ -x "$bc" ]] || bc="${commands[brim-claude]:-brim-claude}"
+            cap="$("$bc" plan --json | /usr/bin/python3 -I -c 'import json,sys; print(int(json.loads(sys.stdin.read()).get("workstation_carbon_cap", 2)))')"
+        elif [[ "$val" =~ '^[0-9]+$' ]]; then
+            cap="$val"
+        else
+            usage; exit 2
+        fi
+        ps_remote "\$env:BRIM_POOL_STATE = '${POOL_STATE}'; . '${STAGE_DIR}\\pool-5090.ps1'; Invoke-WithPoolMutex { \$s = Read-PoolStateUnlocked; \$s.conserve_cap = $cap; Write-PoolStateUnlocked \$s }; Write-Output 'conserve_cap=$cap'"
+        ;;
+
+    cooldown)
+        slot="${1:-}"; target="${2:-60}"
+        [[ "$slot" =~ '^[a-z0-9._-]+$' && -n "$target" ]] || { usage; exit 2; }
+        if [[ "$target" =~ '^[0-9]+$' ]]; then
+            ps_remote "\$env:BRIM_POOL_STATE = '${POOL_STATE}'; . '${STAGE_DIR}\\pool-5090.ps1'; Set-PoolSlotCooldown -SlotName '$slot' -Minutes $target; Write-Output 'cooled $slot for ${target}m'"
+        elif [[ "$target" =~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$' ]]; then
+            ps_remote "\$env:BRIM_POOL_STATE = '${POOL_STATE}'; . '${STAGE_DIR}\\pool-5090.ps1'; Set-PoolSlotCooldown -SlotName '$slot' -UntilIso '$target'; Write-Output 'cooled $slot until $target'"
+        else
+            print -ru2 -- "brim-5090: invalid cooldown minutes or UTC ISO timestamp: $target"
+            exit 2
+        fi
+        ;;
+
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage; exit 2
+        ;;
+esac

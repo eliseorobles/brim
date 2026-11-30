@@ -21,11 +21,11 @@ enum FeatureCatalogTests {
         }
         // MARK: Features hub catalog
 
-        suite.expect(AppFeature.allCases.count == 19, "feature catalog has 19 features")
+        suite.expect(AppFeature.allCases.count == 20, "feature catalog has 20 features")
         suite.expect(Set(AppFeature.allCases.map(\.rawValue)).count == AppFeature.allCases.count,
                "feature ids are unique")
         suite.expect(AppFeature.allCases.map(\.rawValue) == [
-            "clipboardHistory", "pastePlain", "keepAwake",
+            "clipboardHistory", "pastePlain", "sound", "keepAwake",
             "cleaner", "uninstaller", "homebrew", "appUpdates", "killProcess", "portManager",
             "notch", "notchAgents",
             "monitorCPU", "monitorGPU", "monitorMemory", "monitorNetwork", "monitorDisk", "monitorPower",
@@ -56,8 +56,10 @@ enum FeatureCatalogTests {
 
         // Most updating installs never saved an availability, so this list is
         // what they have: a feature leaving it would vanish for all of them.
+        // Sound joined on 2026-11-18, installed from the start: the one
+        // person using Brim asked for it and no build was out to update from.
         let installedOnUpdate: Set<String> = [
-            "clipboardHistory", "pastePlain", "keepAwake",
+            "clipboardHistory", "pastePlain", "sound", "keepAwake",
             "cleaner", "uninstaller", "homebrew", "appUpdates",
             "notch", "notchAgents",
             "monitorCPU", "monitorGPU", "monitorMemory", "monitorNetwork", "monitorDisk", "monitorPower",
@@ -913,8 +915,11 @@ enum FeatureCatalogTests {
                 && SettingsSectionAnchor.panelConfiguration.page == .general
                 && SettingsSectionAnchor.monitorAlerts.page == .monitor,
                "feature anchors and standalone Settings anchors reach their pages")
-        suite.expect(AppFeature.allCases.allSatisfy(\.hasNavigableSettingsDestination),
-               "every feature links to a separate configuration surface")
+        // Sound is used from the panel and has nothing to configure, so its
+        // hub row links nowhere instead of back to the hub it sits on.
+        suite.expect(AppFeature.allCases.filter { !$0.hasNavigableSettingsDestination } == [.sound]
+                && AppFeature.sound.settingsDestination == FeatureSettingsDestination(.features),
+               "every feature with settings links to a separate configuration surface")
         suite.expect(AppFeature.monitorCPU.settingsDestination == FeatureSettingsDestination(.monitor)
                 && AppFeature.fanControl.settingsDestination
                 == FeatureSettingsDestination(.monitor, sectionAnchor: .fanControl),

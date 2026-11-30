@@ -34,7 +34,7 @@ enum FeaturePreset: String, CaseIterable, Identifiable {
             // administrator password or a Bluetooth grant. Keep Awake asks for
             // Accessibility only for its optional mouse jiggle, and the
             // monitor for notifications only once an alert is turned on.
-            return [.keepAwake, .clipboardHistory, .killProcess, .portManager, .notchAgents,
+            return [.keepAwake, .clipboardHistory, .sound, .killProcess, .portManager, .notchAgents,
                     .monitorCPU, .monitorGPU, .monitorMemory,
                     .monitorNetwork, .monitorDisk, .monitorPower]
         case .battery:
@@ -74,7 +74,8 @@ extension AppFeature {
              .monitorCPU, .monitorGPU, .monitorMemory,
              .monitorNetwork, .monitorDisk, .monitorPower, .connectedDevices:
             return .periodic
-        case .pastePlain, .keepAwake, .cleaner, .uninstaller, .homebrew, .fanControl,
+        // Sound listens for Core Audio's change notices and samples nothing.
+        case .pastePlain, .sound, .keepAwake, .cleaner, .uninstaller, .homebrew, .fanControl,
              .killProcess, .portManager:
             return .idle
         case .appUpdates:

@@ -52,24 +52,25 @@ enum SystemInfo {
                            isOnExternalPower: state == "AC Power")
     }
 
-    static func memoryUsage() -> (used: UInt64, appUsed: UInt64, total: UInt64, compressed: UInt64, cached: UInt64, swapUsed: UInt64?)? {
+    static func memoryUsage() -> (used: UInt64, parts: MemoryUsedParts, appUsed: UInt64, total: UInt64, compressed: UInt64, cached: UInt64, swapUsed: UInt64?)? {
         guard let stats = VMStatisticsDecoder.read() else { return nil }
         let total = ProcessInfo.processInfo.physicalMemory
         let pageSize = UInt64(vm_kernel_page_size)
-        let tagStoragePages = VMStatisticsDecoder.validatedTagStoragePages(
-            stats.tagStoragePages,
+        let tagHoldingPages = VMStatisticsDecoder.validatedTagStoragePages(
+            stats.tagHoldingPages,
             totalBytes: total,
             pageSize: pageSize)
         let appUsed = MetricFormat.appMemory(totalBytes: total,
                                              pageSize: pageSize,
                                              internalPages: stats.internalPages,
                                              purgeablePages: stats.purgeablePages)
-        let used = MetricFormat.memoryUsed(totalBytes: total,
-                                           appBytes: appUsed,
-                                           pageSize: pageSize,
-                                           wiredPages: stats.wiredPages,
-                                           compressorPages: stats.compressorPages,
-                                           tagStoragePages: tagStoragePages)
+        guard let parts = MetricFormat.memoryUsedParts(totalBytes: total,
+                                                       appBytes: appUsed,
+                                                       pageSize: pageSize,
+                                                       wiredPages: stats.wiredPages,
+                                                       compressorPages: stats.compressorPages,
+                                                       tagHoldingPages: tagHoldingPages) else { return nil }
+        let used = parts.used(total: total)
         let compressed = MetricFormat.compressedMemory(totalBytes: total,
                                                        pageSize: pageSize,
                                                        compressorPages: stats.compressorPages)
@@ -81,6 +82,6 @@ enum SystemInfo {
         let swapUsed = sysctlbyname("vm.swapusage", &swap, &swapSize, nil, 0) == 0
             ? swap.xsu_used
             : nil
-        return (used, appUsed, total, compressed, cached, swapUsed)
+        return (used, parts, appUsed, total, compressed, cached, swapUsed)
     }
 }

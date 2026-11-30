@@ -162,6 +162,8 @@ struct MemoryMeasurement: Codable, Equatable {
     /// Cumulative bytes since boot (pages × page size).
     var swapOuts: UInt64
     var swapIns: UInt64
+    /// What `used` is made of; nil in readings saved before T-57.
+    var parts: MemoryUsedParts? = nil
 }
 
 extension MemoryMeasurement {
@@ -174,12 +176,12 @@ extension MemoryMeasurement {
     /// and the measured deltas skip it.
     static func reading(stats: VMStatisticsSnapshot?, used: UInt64?, total: UInt64?, compressorRAM: UInt64?,
                         swap: (used: UInt64, total: UInt64)?, page: UInt64, at: Date,
-                        awake: TimeInterval) -> MemoryMeasurement? {
+                        awake: TimeInterval, parts: MemoryUsedParts? = nil) -> MemoryMeasurement? {
         guard let stats, let used, let total, total > 0, let compressorRAM, let swap else { return nil }
         return MemoryMeasurement(at: at, awake: awake, used: used, compressorRAM: compressorRAM,
                                  compressedLogical: stats.uncompressedPagesInCompressor &* page,
                                  swapUsed: swap.used, swapTotal: swap.total,
-                                 swapOuts: stats.swapOuts &* page, swapIns: stats.swapIns &* page)
+                                 swapOuts: stats.swapOuts &* page, swapIns: stats.swapIns &* page, parts: parts)
     }
 }
 

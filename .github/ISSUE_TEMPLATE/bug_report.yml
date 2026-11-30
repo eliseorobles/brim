@@ -42,7 +42,7 @@ body:
     attributes:
       label: Brim and macOS versions
       description: Brim's version is in Settings › About.
-      placeholder: "Brim 3.4.4, macOS 26.1, MacBook Pro M3"
+      placeholder: "Brim 3.5.0, macOS 26.1, MacBook Pro M3"
     validations:
       required: true
   - type: textarea

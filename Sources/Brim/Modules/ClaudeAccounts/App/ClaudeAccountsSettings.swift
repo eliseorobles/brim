@@ -25,6 +25,7 @@ struct ClaudeAccountsSettings: View {
     /// Read when the view appears and after each change, not on every draw.
     @State private var shell = ClaudeShellIntegration.Status.notInstalled
     @State private var statusLine = ClaudeStatusLineInstall.Status.notInstalled
+    @State private var orchestration = ClaudeOrchestrationInstall.Status.notInstalled
     @State private var record = ClaudeInstallRecord()
     @State private var shared: [String] = []
     @State private var shareNeedsUpdate = false
@@ -87,6 +88,13 @@ struct ClaudeAccountsSettings: View {
                     Text(describe(statusLine)).font(.caption).foregroundStyle(.secondary)
                     if record.statusLine != nil { Button(text.undo) { reviewUndoStatusLine() } }
                     if statusLine == .notInstalled { Button(text.review) { reviewStatusLine() } }
+                }
+            }
+            SettingsRow(symbol: "arrow.triangle.2.circlepath", title: text.orchestratorTitle, caption: text.orchestratorHelp) {
+                HStack(spacing: 8) {
+                    Text(describe(orchestration)).font(.caption).foregroundStyle(.secondary)
+                    if record.orchestration != nil { Button(text.undo) { reviewUndoOrchestration() } }
+                    if orchestration != .installed { Button(text.review) { reviewOrchestration() } }
                 }
             }
             SettingsRow(symbol: "link", title: text.shareTitle, caption: text.shareHelp) {
@@ -176,6 +184,7 @@ struct ClaudeAccountsSettings: View {
     private func readState() {
         shell = service.shellStatus()
         statusLine = service.statusLineStatus()
+        orchestration = service.orchestrationStatus()
         record = service.installRecord()
         shared = service.sharedFolders
         shareNeedsUpdate = service.shareNeedsUpdate
@@ -194,6 +203,15 @@ struct ClaudeAccountsSettings: View {
         case .installed: return text.installed
         case .notInstalled: return text.notInstalled
         case .other: return text.otherStatusLine
+        }
+    }
+
+    private func describe(_ status: ClaudeOrchestrationInstall.Status) -> String {
+        switch status {
+        case .installed: return text.installed
+        case .notInstalled: return text.notInstalled
+        case .partial: return text.partlyInstalled
+        case .blockedOtherStatusLine: return text.otherStatusLine
         }
     }
 
@@ -220,6 +238,19 @@ struct ClaudeAccountsSettings: View {
     private func reviewUndoStatusLine() {
         sheet = .review(ClaudeReview(title: text.statusLineTitle + " · " + text.undo, lines: service.undoStatusLinePlan()) { done in
             done(service.undoStatusLine().lines)
+        })
+    }
+
+    private func reviewOrchestration() {
+        let plan = service.planOrchestration()
+        sheet = .review(ClaudeReview(title: text.orchestratorTitle, lines: plan.lines, problems: plan.problems) { done in
+            done(service.installOrchestration().lines)
+        })
+    }
+
+    private func reviewUndoOrchestration() {
+        sheet = .review(ClaudeReview(title: text.orchestratorTitle + " · " + text.undo, lines: service.undoOrchestrationPlan()) { done in
+            done(service.undoOrchestration().lines)
         })
     }
 

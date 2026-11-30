@@ -193,6 +193,7 @@ final class FeatureRuntime: ObservableObject {
             ClipboardAutoClearService.shared.syncWithPreferences()
         },
         .pastePlain: { PastePlainService.shared.syncWithPreferences() },
+        .sound: { SoundService.syncWithFeature() },   // the Sound module
         .keepAwake: {
             KeepAwakeManager.shared.syncWithFeatures()
             HotkeyManager.shared.syncWithPreferences()

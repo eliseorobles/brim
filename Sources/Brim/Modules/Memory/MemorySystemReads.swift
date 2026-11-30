@@ -15,6 +15,8 @@ struct MemorySummary: Equatable {
     var compressed: UInt64 = 0
     var swapUsed: UInt64 = 0
     var swapTotal: UInt64 = 0
+    /// What `used` is made of: apps, kernel and GPU, compressed, memory tags.
+    var parts: MemoryUsedParts?
 
     var roomForHeavyWork: Bool { MemoryRules.roomForHeavyWork(compressed: compressed) }
 }
@@ -35,14 +37,14 @@ enum MemorySystemReads {
                                          compressorRAM: memory?.compressed,
                                          swap: swapRead ? (used: swap.xsu_used, total: swap.xsu_total) : nil,
                                          page: UInt64(vm_kernel_page_size), at: Date(),
-                                         awake: ProcessInfo.processInfo.systemUptime)
+                                         awake: ProcessInfo.processInfo.systemUptime, parts: memory?.parts)
     }
 
     /// The header's numbers, from a measurement.
     static func summary(_ measurement: MemoryMeasurement, pressure: MemoryPressure) -> MemorySummary {
         MemorySummary(pressure: pressure, used: measurement.used, total: ProcessInfo.processInfo.physicalMemory,
                       compressed: measurement.compressorRAM, swapUsed: measurement.swapUsed,
-                      swapTotal: measurement.swapTotal)
+                      swapTotal: measurement.swapTotal, parts: measurement.parts)
     }
 
     /// The pids of the person's running launchd jobs. Read with `launchctl
